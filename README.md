@@ -29,11 +29,13 @@ platomon [OPTIONS]
 | `--bind` | `SHAPE\|SIZE\|SPIN\|COLOUR\|COMPLEXITY[\|CURVATURE]`, repeatable, max 12: one solid with its own inputs, replacing `--show` (see *Per-solid inputs*) | off |
 | `--delta-period` | seconds a `delta:` input measures the change over, 1–600 | `10` |
 | `--curvature` | -10..10: the curvature of every solid that sets none of its own (-10 dished faces, hyperboloid-like; 0 flat; 10 spherical) | `0` |
+| `--truncation` | 0..1: the truncation of every solid that sets none of its own (0 none; 1 every corner cut down to its edges' midpoints) | `0` |
 | `--split-cpu` | one solid per logical core for each solid the whole CPU drives (32 solids at most) | off |
-| `--layout` | `rings` (on the ground), `sphere` (concentric spherical shells), `line` (one evenly spaced row), `stack` (one above another in the centre) or `orbit` (one solid in the centre, the others orbiting it) | `rings` |
+| `--layout` | `rings` (on the ground), `sphere` (concentric spherical shells), `line` (one evenly spaced row), `stack` (one above another in the centre), `orbit` (one solid in the centre, the others orbiting it) or `solar` (a solar system: a sun, planets and moons; see *Solar layout*) | `rings` |
 | `--ordering` | which solid takes which place: `listed` (metric order), `simple` (simplest first), `complex` (most complex first) or `random` | `listed` |
 | `--spacing` | neighbour spacing as a multiple of the standard, 0.25–4 (orbits: 10% × this of their radius apart) | `1` |
 | `--distance-scale` | each solid's size times 1 + N × (nearest neighbour's distance ÷ standard spacing − 1), −2–2; 0 = off | `0` |
+| `--solar-sun` | solar layout: a glowing sun light in the centre instead of the largest solid; every solid orbits | off |
 | `--orbit-center` | orbit layout: the solid in the centre, `cpu`, `ram`, `net`, `disk`, `size` (largest now) or `spin` (fastest now) | `cpu` |
 | `--orbit-velocity` | orbit layout: angular speed of the innermost orbit, radians/s, 0.05–2 | `0.35` |
 | `--orbit-inclination` | orbit layout: tilt of the orbits, degrees, 0–90 | `15` |
@@ -52,6 +54,9 @@ platomon [OPTIONS]
 | `--aspect-mode` | `letterbox\|crop` | `letterbox` |
 | **Camera** | | |
 | `--camera` | `static\|orbit\|focus\|tilt\|resonance` (focus: glide toward the busiest solid; tilt: orbit while rising 20–80° and back; resonance: orbit with three 20° waves per turn) | `static` |
+| `--dyn-lights` | 0..10 small coloured lights moving among the solids (see *Dynamic lights*) | `0` |
+| `--light-motion` | `random`, `orbit` or `pogo`: how the dynamic lights move | `random` |
+| `--light-colors` | the dynamic lights' colours: `rainbow` or another gradient preset, `white`, or `match` (the solids' gradient) | `rainbow` |
 | `--no-floor-clearance` | flag: solids rest just above the floor instead of floating so their largest halo clears it | off |
 | `--far-ground` | flag: extended floor, drawn 8x further out toward the horizon; past the normal distance it is shaded in closed form (averaged pattern, exact light, no sampling), about +0–0.4 ms per frame | off |
 | `--tag-fixed-length` | flag (beside, below and trailing tags): tag leader lines keep one length, following each solid as it grows and shrinks, and only lengthen to keep a tag off another solid | off |
@@ -67,7 +72,7 @@ platomon [OPTIONS]
 | `--seed` | `U64`, makes `random` repeatable | random |
 | **Background** | | |
 | `--bg-lum` | `0..10`: 5 = original, **0 = no background surface** | 5 |
-| `--bg-pattern` | `solid\|checker\|diamond\|brick\|triangles\|hex\|radial\|quasicrystal\|rain\|ocean\|julia\|carpet\|clouds\|polka` | `solid` |
+| `--bg-pattern` | `solid\|checker\|diamond\|brick\|triangles\|hex\|radial\|quasicrystal\|rain\|ocean\|julia\|carpet\|clouds\|polka\|voronoi` | `solid` |
 | `--bg-contrast` | `0..1`, tile tone spread around `--bg-lum` | 0.5 |
 | `--bg-scale` | tile size, world units (a full-size solid is 2 across) | 1.0 |
 | `--bg-scroll` | `DX:DY` world units/s across the floor (the x, y plane; z is up, +y away from the camera's starting view), e.g. `0.5:0` or `-0.2:0.3` | `0:0` |
@@ -82,6 +87,9 @@ platomon [OPTIONS]
 | `--bg-wind`, `--bg-chop` | ocean: wind direction (degrees); crest sharpness (0 = plain sine waves) | 30, 0.6 |
 | `--bg-julia-shape`, `--bg-julia-iter` | julia: radius of the circle the constant drifts round; iterations (edge detail) | 0.7885, 28 |
 | `--bg-carpet-levels` | carpet: sizes of square cut out | 5 |
+| `--bg-tri-colors` | triangles: how many tones (colours of the palette) the triangles take, 2–8; triangles sharing an edge never match | 2 |
+| `--bg-cell-edge` | voronoi: width of the dark edges between cells, tiles 0–0.3 (0 = none) | 0.06 |
+| `--bg-cell-cycle` | voronoi: how fast each cell's colour drifts through the palette, 0–4 (0 = fixed colours) | 1 |
 | `--bg-octaves`, `--bg-roughness` | clouds: noise octaves; each finer octave's strength | 5, 0.5 |
 | `--bg-sectors` | radial: sectors round the focal point | 12 |
 | `--bg-dot-size`, `--bg-dot-spacing` | polka: each dot's size across and the distance between neighbouring dots, tiles | 0.5, 1 |
@@ -125,6 +133,26 @@ and at the same time lifts along a vertical arc over the orbit point, from 20° 
 above the look-at point (never straight down at the floor), at the overview distance throughout.
 The rise takes one orbital period, easing in and out; at each end it holds for half a period while
 the orbit carries on, then travels back. It starts on its way up at the overview's elevation.
+
+### Dynamic lights
+
+`--dyn-lights N` (0–10) adds
+N small coloured lights that move among the solids, beside the scene's one big light. They light
+whatever the camera sees first, with soft shadows from their small spheres, and a camera ray that
+meets one sees its glow. Their colour tints what they light: each cell's colour (from the colour
+gradient, or the plain ink in monochrome) moves toward the lights' mixed colour by the share of its
+light they gave, at the same brightness, so the glyph or pixel still follows its luminance. Light
+from them doesn't bounce on (that would cost one more shadow ray per light per bounce); each light
+costs about one more shadow ray per sample.
+
+- `--light-motion` (the *Light movement* drop-down): `random` wanders each light smoothly over and
+  among the solids; `orbit` circles each round the scene at its own radius, height, speed and
+  direction; `pogo` hops each from spot to spot in high arcs, touching down just above the floor.
+- `--light-colors` (the *Light colours* drop-down in *Appearance*): the lights' colours, spread
+  evenly along a gradient (`rainbow`, the default, gives each its own hue; any preset from `--list
+  gradients`), `white`, or `match` (the solids' gradient). Each is used at full brightness.
+
+Both renderers draw them, in characters and in discrete pixels.
 
 ### Floating solids and the extended floor
 
@@ -182,6 +210,29 @@ size; with a positive N, solids with more room grow and crowded ones shrink, and
 the reverse. It works in every layout (wider `--spacing` gives it more to work with); in the orbit
 layout the distances change as the solids move, so their sizes change smoothly with them. Floating
 heights and camera framing allow for the largest size it can give.
+
+### Solar layout
+
+`--layout solar` (*Solar* in the Layout drop-down) builds a solar system. The largest solid sits in
+the centre as the sun. The larger half of the others orbit it as planets, the largest innermost,
+on circular orbits that widen outward and slow as their radius to the power 1.5 (Kepler's third
+law). The smaller half circle the planets as moons, about 2.4 times quicker, the largest moons
+round the largest planets. Roles follow the solids' sizes (their size inputs): a solid that has
+outgrown another by a clear margin for 1.5 s swaps roles with it and glides to its new place on a
+critically damped spring, so nothing jumps. Each moon's ring clears its planet and the ring inside
+it, and a planet never meets the sun, another planet or its own moons while the roles hold (the
+rings are spaced for solids three quarters of full size, so the moons of neighbouring planets can
+pass close, as crossing orbits do in the orbit layout). The orbit settings apply: `--orbit-velocity` (the innermost planet's speed),
+`--orbit-inclination` (moons tilt half as much again) and `--orbit-variation` (each orbit's own
+tilt, speed and starting point; above 0.5 every third planet goes the other way). Eccentricity
+doesn't apply (the orbits are circles), nor does distance scaling (the rings are spaced for every
+solid at full size).
+
+`--solar-sun` puts a glowing sun light in the centre instead
+of the largest solid, and every solid then orbits as a planet or a moon. The sun lights what the
+camera sees with soft shadows and tints it its warm colour, as the dynamic lights do (see *Dynamic
+lights*). It swells and brightens with the system's mean activity, and the scene's own light dims
+to half so the sun leads.
 
 ### Orbit layout
 
@@ -302,7 +353,8 @@ each other. With `--bg-pattern solid` (the default) motion has nothing visible t
 | `checker` | square checkerboard |
 | `diamond` | checkerboard rotated 45° |
 | `brick` | checkerboard, alternate rows offset half a tile |
-| `triangles` | squares split on the diagonal, alternating |
+| `triangles` | equilateral triangles, alternating; with *Triangle colours* (`--bg-tri-colors`) above 2, in that many tones of the palette, no two triangles sharing an edge alike |
+| `voronoi` | Voronoi cells, about one per tile, round seeds that slowly wander (at the flow speed, `--bg-wave-speed`), each cell's colour drifting through the palette at its own pace (*Cell colour speed*, `--bg-cell-cycle`), with dark edges between them (*Cell edges*, `--bg-cell-edge`) |
 | `hex` | hexagonal tiles, three tones |
 | `radial` | rings × 12 sectors around the focal point |
 | `quasicrystal` | `--bg-waves` plane waves at evenly spaced angles, summed and folded into bands: a never-repeating, many-fold symmetric tiling that flows (`--bg-wave-speed`) |
@@ -410,9 +462,21 @@ written `SHAPE|SIZE|SPIN|COLOUR|COMPLEXITY[|CURVATURE]`:
   and the edges pinch into concave arcs (hyperboloid-like); at -10 a dish is 60% of the way to the
   centre (or 80% of the face's corner radius, whichever is less). `VALUE` alone is fixed;
   `VALUE@INPUT` (`-8@cpu-temp`, `10@delta:gpu`) is flat while the input is idle and reaches
-  `VALUE` at full load, following it every frame; `VALUE@INPUT@both` sweeps both ways, `-VALUE` while idle to `VALUE`
-  at full load. `--curvature` sets it for every solid that sets none of its own. Both stay true distance bounds, so curved solids march, shadow and render on
-  the GPU like flat ones; a dished solid costs about twice a flat one to trace.
+  `VALUE` at full load, following it every frame; `VALUE@INPUT@both` sweeps both ways, `-VALUE` when idle, flat at half load and `VALUE` at full load.
+  `--curvature` sets it for every solid that sets none of its own. Both stay true distance
+  bounds, so curved solids march, shadow and render on the GPU like flat ones; a dished solid
+  costs about twice a flat one to trace.
+- **Truncation** (the optional seventh field; give the sixth as `0` to leave curvature flat) cuts
+  every corner off, from 0 (none) to 1, where each corner is cut down to its edges' midpoints: a
+  cube becomes a cuboctahedron, a tetrahedron an octahedron, a dodecahedron or icosahedron an
+  icosidodecahedron. The cut solid is scaled back out to the same circumsphere. The truncated
+  solids are points on the way: a cube at 0.59 is exactly the truncated cube, and a tetrahedron,
+  octahedron or icosahedron at 0.67 (a dodecahedron at 0.55) is its truncated self. `VALUE` alone
+  is fixed; `VALUE@INPUT` (`0.8@ram`, `1@delta:net`) is untruncated while the input is idle and
+  reaches `VALUE` at full load; `VALUE@INPUT@inv` inverts
+  it, `VALUE` when idle and none at full load, so the solid sharpens as it gets busy.
+  `--truncation` sets it for every solid that sets none of its own. Truncation combines with
+  curvature, and like it changes smoothly rather than jumping.
 - **`delta:`** uses how much the metric changed over the delta period (`--delta-period`, 10 s by
   default) instead of its value: the difference from the value that long ago, scaled to the largest
   change lately (which fades by 2% a second, never below 5% of the range). A steady load reads as 0,
@@ -424,6 +488,7 @@ the orbit centre and the activity weight follow a solid's size input (else its f
 ```powershell
 platomon --bind "auto|cpu" --bind "cube|ram|delta:ram|ram" --bind "auto|delta:net|net|delta:net|cpu" --delta-period 30
 platomon --bind "auto|cpu|cpu|cpu|off|10@cpu" --bind "cube|gpu|gpu|gpu|off|-8@gpu-temp" --curvature 4
+platomon --bind "cube|cpu|cpu|cpu|off|0|1@cpu" --bind "icosahedron|ram|ram|ram|off|-4|0.67@gpu-temp@inv" --truncation 0.3
 ```
 
 ### Solids
@@ -433,6 +498,10 @@ platomon --bind "auto|cpu|cpu|cpu|off|10@cpu" --bind "cube|gpu|gpu|gpu|off|-8@gp
 | Platonic | `tetrahedron`, `cube`, `octahedron`, `dodecahedron`, `icosahedron` |
 | Archimedean | `truncated-tetrahedron`, `cuboctahedron`, `truncated-cube`, `truncated-octahedron`, `rhombicuboctahedron`, `icosidodecahedron`, `truncated-icosahedron`, `truncated-dodecahedron` |
 | Catalan | `rhombic-dodecahedron`, `rhombic-triacontahedron` |
+
+All 15 work everywhere a solid is named, and complexity still steps through all of them. Each of
+the five `truncated-` ones is its parent at a truncation (see *Truncation* above), and
+`--list solids` shows which.
 
 ### Rings
 

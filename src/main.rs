@@ -75,11 +75,15 @@ struct Cli {
     #[arg(long, value_name = "METRIC=N")]
     ring: Vec<String>,
     /// One solid with its own inputs (repeatable, max 12; replaces --show):
-    /// SHAPE|SIZE|SPIN|COLOUR|COMPLEXITY[|CURVATURE], e.g. "auto|cpu|delta:ram|cpu|off|-5".
+    /// SHAPE|SIZE|SPIN|COLOUR|COMPLEXITY[|CURVATURE[|TRUNCATION]], e.g.
+    /// "auto|cpu|delta:ram|cpu|off|-5|0.4@gpu-temp".
     /// SHAPE is a solid or auto; each input a metric, delta:METRIC (its change
     /// over --delta-period) or off. CURVATURE is -10..10 (dished to spherical),
-    /// or VALUE@INPUT: flat when the input is idle, VALUE at full load.
-    #[arg(long, value_name = "SHAPE|SIZE|SPIN|COLOUR|COMPLEXITY[|CURVATURE]")]
+    /// or VALUE@INPUT: flat when the input is idle, VALUE at full load
+    /// (VALUE@INPUT@both: -VALUE idle). TRUNCATION is 0..1 (corners cut down
+    /// to the edges' midpoints at 1), or VALUE@INPUT: none when idle, VALUE at
+    /// full load (VALUE@INPUT@inv: VALUE idle, none at full load).
+    #[arg(long, value_name = "SHAPE|SIZE|SPIN|COLOUR|COMPLEXITY[|CURVATURE[|TRUNCATION]]")]
     bind: Vec<String>,
     /// Seconds a delta input measures the change over (1..600).
     #[arg(long, value_name = "SECS")]
@@ -93,6 +97,11 @@ struct Cli {
     /// 0 = flat faces.
     #[arg(long, value_name = "-10..10", allow_negative_numbers = true)]
     curvature: Option<f32>,
+    /// Truncation of every solid that sets none of its own (--bind's seventh
+    /// field): 0 (none) to 1 (every corner cut to its edges' midpoints; a
+    /// cube at 0.59 is the truncated cube).
+    #[arg(long, value_name = "0..1")]
+    truncation: Option<f32>,
 
     // ---- rendering
     /// Samples per pixel.
@@ -153,10 +162,25 @@ struct Cli {
     /// Extended floor: draw the ground plane 8x further out (shaded cheaply past the normal distance).
     #[arg(long)]
     far_ground: bool,
+    /// Dynamic lights: this many (0..10) small coloured lights moving among
+    /// the solids, lighting and tinting what the camera sees.
+    #[arg(long, value_name = "0..10")]
+    dyn_lights: Option<u32>,
+    /// How the dynamic lights move: random (wandering), orbit, pogo (hopping).
+    #[arg(long, value_name = "random|orbit|pogo")]
+    light_motion: Option<platomon::scene::lights::LightMotion>,
+    /// The dynamic lights' colours: rainbow or another gradient preset (see
+    /// --list gradients), white, or match (the solids' gradient).
+    #[arg(long, value_name = "PALETTE")]
+    light_colors: Option<String>,
     /// Let the solids rest just above the floor instead of floating so their
     /// largest halo clears it (a big halo can then dip into the floor).
     #[arg(long)]
     no_floor_clearance: bool,
+    /// Solar layout: a glowing sun in the centre instead of the largest
+    /// solid; every solid orbits it as a planet or a moon.
+    #[arg(long)]
+    solar_sun: bool,
 
     // ---- colour
     /// Colour gradient: off, a preset (see --list gradients) or hex stops like "#000:#f80:#fff".
@@ -177,9 +201,10 @@ struct Cli {
 
     // ---- layout
     /// rings (on the ground), sphere (concentric spherical shells; --ring picks the shell),
-    /// line (one evenly spaced row), stack (one above another in the centre) or orbit
-    /// (one solid in the centre, the others on orbits around it).
-    #[arg(long, value_name = "rings|sphere|line|stack|orbit")]
+    /// line (one evenly spaced row), stack (one above another in the centre), orbit
+    /// (one solid in the centre, the others on orbits around it) or solar (planets and
+    /// moons round the largest solid, or a sun with --solar-sun).
+    #[arg(long, value_name = "rings|sphere|line|stack|orbit|solar")]
     layout: Option<Layout>,
     /// Orbit layout: the solid in the centre, cpu, ram, net, disk, size (the largest at the
     /// moment) or spin (the fastest).
@@ -320,6 +345,18 @@ struct Cli {
     /// Radial background: sectors round the focal point (default 12).
     #[arg(long, value_name = "N")]
     bg_sectors: Option<u32>,
+    /// Triangles background: how many palette tones the triangles take,
+    /// 2..8 (default 2; triangles sharing an edge never match).
+    #[arg(long, value_name = "N")]
+    bg_tri_colors: Option<u32>,
+    /// Voronoi background: the dark edges between cells, tiles 0..0.3
+    /// (default 0.06; 0 = none).
+    #[arg(long, value_name = "TILES")]
+    bg_cell_edge: Option<f32>,
+    /// Voronoi background: how fast each cell's colour drifts, 0..4
+    /// (default 1; 0 = fixed colours).
+    #[arg(long, value_name = "X")]
+    bg_cell_cycle: Option<f32>,
     /// Polka background: each dot's size across, tiles (default 0.5).
     #[arg(long, value_name = "TILES")]
     bg_dot_size: Option<f32>,
@@ -349,7 +386,7 @@ fn apply_cli(cfg: &mut Config, cli: &Cli) -> Result<(), String> {
     }
     set!(spp, bounces, fps_min, fps_max, ramp, char_aspect, aspect, aspect_mode, camera, orbit_period, orbit_dir, orbit_bob);
     set!(bg_lum, bg_pattern, bg_contrast, bg_scale, bg_sway, bg_sway_period, bg_rotate, bg_rotate_period, bg_waves, bg_wave_speed, bg_drops);
-    set!(bg_ripple, bg_drop_life, bg_wind, bg_chop, bg_julia_iter, bg_julia_shape, bg_carpet_levels, bg_octaves, bg_roughness, bg_sectors);
+    set!(bg_ripple, bg_drop_life, bg_wind, bg_chop, bg_julia_iter, bg_julia_shape, bg_carpet_levels, bg_octaves, bg_roughness, bg_sectors, bg_tri_colors, bg_cell_edge, bg_cell_cycle);
     set!(bg_dot_size, bg_dot_spacing, bg_dot_variability);
     set!(legend_size, legend_opacity, legend_pos, tag_place);
     set!(color, color_by, bg_color, layout, ordering, spacing, focus_zoom, focus_tau);
@@ -375,8 +412,20 @@ fn apply_cli(cfg: &mut Config, cli: &Cli) -> Result<(), String> {
     if cli.gpu {
         cfg.gpu = true;
     }
+    if let Some(n) = cli.dyn_lights {
+        cfg.dyn_lights = n;
+    }
+    if let Some(m) = cli.light_motion {
+        cfg.dyn_motion = m;
+    }
+    if let Some(p) = &cli.light_colors {
+        cfg.dyn_palette = p.trim().to_string();
+    }
     if cli.far_ground {
         cfg.far_ground = true;
+    }
+    if cli.solar_sun {
+        cfg.solar_sun = true;
     }
     if cli.no_floor_clearance {
         cfg.floor_clearance = false;
@@ -443,6 +492,9 @@ fn apply_cli(cfg: &mut Config, cli: &Cli) -> Result<(), String> {
     if let Some(c) = cli.curvature {
         cfg.curvature = c;
     }
+    if let Some(t) = cli.truncation {
+        cfg.truncation = t;
+    }
     if cli.stats {
         cfg.show_stats = true;
     }
@@ -500,7 +552,9 @@ fn list(what: ListWhat) {
                     13 | 14 => "Catalan",
                     _ => "Archimedean",
                 };
-                println!("{:<26} {:>5} {:>8}  {family}", k.id(), p.face_planes().len(), p.vertices().len());
+                // (the truncated ones are also their parent at a truncation)
+                let made = k.truncation_of().map_or_else(String::new, |(parent, t)| format!(" (= {} at --truncation {t:.2})", parent.id()));
+                println!("{:<26} {:>5} {:>8}  {family}{made}", k.id(), p.face_planes().len(), p.vertices().len());
             }
         }
         ListWhat::Metrics => {
@@ -611,8 +665,10 @@ fn camera_params(cfg: &Config) -> CameraParams {
 }
 
 fn build_scene(cfg: &Config, slots: &[SlotSpec]) -> Scene {
-    Scene::arranged(&layouts(slots), &anim_params(cfg), &camera_params(cfg), &cfg.arrangement(slots))
-        .with_ground(&cfg.ground_params())
+    let mut scene = Scene::arranged(&layouts(slots), &anim_params(cfg), &camera_params(cfg), &cfg.arrangement(slots))
+        .with_ground(&cfg.ground_params());
+    scene.set_dynamic_lights(cfg.dyn_lights as usize, cfg.dyn_motion, &cfg.dyn_light_colors(), cfg.seed.unwrap_or(0));
+    scene
 }
 
 fn render_settings(cfg: &Config, ratio: Option<f32>) -> RenderSettings {
@@ -641,10 +697,11 @@ fn snapshot(cfg: &Config, slots: &[SlotSpec], ratio: Option<f32>, (w, h): (usize
             Channel { available: true, level: l, spin_y: l, spin_x: 0.2, activity: l }
         })
         .collect();
-    // Curvature: fixed, or from its input at the snapshot's made-up level.
+    // Curvature and truncation: fixed, or from their inputs at the
+    // snapshot's made-up level.
     for (i, (s, c)) in slots.iter().zip(&ch).enumerate() {
-        let k = if s.inputs[4].metric.is_some() { s.curvature.at(c.level) } else { s.curvature.value };
-        scene.set_curvature(i, k);
+        scene.set_curvature(i, s.curvature_at(c.level));
+        scene.set_truncation(i, s.truncation_at(c.level));
     }
     // Step in ≤0.1 s increments, the way the live loop would.
     let secs = if secs.is_finite() { secs.clamp(0.0, 86_400.0) } else { 0.3 };
@@ -963,11 +1020,15 @@ fn run(
         drives.tick(&metrics, dt);
         let channels = drives.channels();
         fps.update_target(activity_score(channels, &weights), dt);
+        // shape, curvature and truncation: each glides to its setting
         for (i, k) in drives.shapes().enumerate() {
-            scene.set_kind(i, k);
+            scene.aim_kind(i, k);
         }
         for (i, &c) in drives.curvatures().iter().enumerate() {
-            scene.set_curvature(i, c);
+            scene.aim_curvature(i, c);
+        }
+        for (i, &t) in drives.truncations().iter().enumerate() {
+            scene.aim_truncation(i, t);
         }
         scene.update(channels, &anim, dt);
         scene.color_values(cfg.color_by, drives.color_channels(), &mut levels);
