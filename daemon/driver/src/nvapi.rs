@@ -4,6 +4,9 @@
 //! programs have long used it; a card or driver that doesn't answer it just
 //! has no voltage. Nothing here can change a setting.
 
+// (NVAPI is Windows-only: elsewhere `new` gives none and the rest goes unused)
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use std::ffi::c_void;
 
 /// `nvapi_QueryInterface`: a function by its number.
