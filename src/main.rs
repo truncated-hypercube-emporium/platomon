@@ -9,7 +9,7 @@ use platomon::ascii::{self, Ramp, StatsLine};
 use platomon::aspect::{self, AspectMode, PRESETS};
 use platomon::clock::{self, FrameClock, SPIN_MARGIN};
 use platomon::color::{self, ColorBy, ColorMap, Gradient};
-use platomon::collector::{Collector, gpu::GpuSampler, system::SystemSampler};
+use platomon::collector::{Collector, wire::from_wire};
 use platomon::config::{Config, SlotSpec, split_assignment};
 use platomon::debug::{self, Avg, DebugPanel};
 use platomon::drive::Drives;
@@ -19,7 +19,7 @@ use platomon::render::{AnyRenderer, QualityGovernor, RenderSettings, TraceSettin
 use platomon::scene::camera::{CameraMode, CameraParams, OrbitDir};
 use platomon::scene::ground::{Pattern, Spin, parse_vec2};
 use platomon::scene::sdf::{Polyhedron, SolidKind};
-use platomon::scene::{AnimParams, Layout, OrbitCenter, Ordering, Scene, SlotLayout};
+use platomon::scene::{AnimParams, BounceMode, FloorSound, FractalKind, Layout, OrbitCenter, Ordering, Scene, SlotLayout};
 use platomon::ui::{self, Action};
 
 /// Longest sleep between input polls while waiting for a frame deadline.
@@ -166,19 +166,27 @@ struct Cli {
     /// the solids, lighting and tinting what the camera sees.
     #[arg(long, value_name = "0..10")]
     dyn_lights: Option<u32>,
-    /// How the dynamic lights move: random (wandering), orbit, pogo (hopping).
-    #[arg(long, value_name = "random|orbit|pogo")]
+    /// How the dynamic lights move: random (wandering), orbit (round a solid each), pogo (hopping), trailing or leading (a solid each).
+    #[arg(long, value_name = "random|orbit|pogo|trailing|leading")]
     light_motion: Option<platomon::scene::lights::LightMotion>,
     /// The dynamic lights' colours: rainbow or another gradient preset (see
     /// --list gradients), white, or match (the solids' gradient).
     #[arg(long, value_name = "PALETTE")]
     light_colors: Option<String>,
+    /// How the dynamic lights themselves look: gradient (a soft glow),
+    /// circle (a disc) or invisible (only their light shows).
+    #[arg(long, value_name = "gradient|circle|invisible")]
+    light_style: Option<platomon::scene::lights::LightStyle>,
+    /// The dynamic lights' intensity, 1 (standard) to 15: x4 lights a surface
+    /// twice as far away as brightly.
+    #[arg(long, value_name = "1..15")]
+    light_intensity: Option<f32>,
     /// Let the solids rest just above the floor instead of floating so their
     /// largest halo clears it (a big halo can then dip into the floor).
     #[arg(long)]
     no_floor_clearance: bool,
-    /// Solar layout: a glowing sun in the centre instead of the largest
-    /// solid; every solid orbits it as a planet or a moon.
+    /// Solar layout: a glowing sun inside the busiest solid, no solid in the
+    /// centre; every solid orbits it as a planet or a moon.
     #[arg(long)]
     solar_sun: bool,
 
@@ -202,9 +210,10 @@ struct Cli {
     // ---- layout
     /// rings (on the ground), sphere (concentric spherical shells; --ring picks the shell),
     /// line (one evenly spaced row), stack (one above another in the centre), orbit
-    /// (one solid in the centre, the others on orbits around it) or solar (planets and
-    /// moons round the largest solid, or a sun with --solar-sun).
-    #[arg(long, value_name = "rings|sphere|line|stack|orbit|solar")]
+    /// (one solid in the centre, the others on orbits around it), solar (planets and
+    /// moons round the largest solid, or a sun with --solar-sun) or bounce (each solid
+    /// hops back and forth across the floor).
+    #[arg(long, value_name = "rings|sphere|line|stack|orbit|solar|bounce")]
     layout: Option<Layout>,
     /// Orbit layout: the solid in the centre, cpu, ram, net, disk, size (the largest at the
     /// moment) or spin (the fastest).
@@ -223,6 +232,32 @@ struct Cli {
     /// differ from the others, 0..1 (default 0.3).
     #[arg(long, value_name = "0..1")]
     orbit_variation: Option<f32>,
+    /// Bounce layout: the paths through the centre, offset to the side (at right angles to
+    /// the centre), or both alternately.
+    #[arg(long, value_name = "centre|offset|both")]
+    bounce_mode: Option<BounceMode>,
+    /// Bounce layout: how high a hop rises, world units, 0.5..12 (default 4).
+    #[arg(long, value_name = "UNITS")]
+    bounce_height: Option<f32>,
+    /// Bounce layout: seconds per hop, 0.5..8 (default 2.5).
+    #[arg(long, value_name = "SECS")]
+    bounce_period: Option<f32>,
+    /// Bounce layout: an offset path's distance from the centre, as a share of the radius,
+    /// 0.1..0.9 (default 0.5).
+    #[arg(long, value_name = "0.1..0.9")]
+    bounce_offset: Option<f32>,
+    /// Bounce layout: how much a solid's load sets its hops' height, 0..1 (default 0.5).
+    #[arg(long, value_name = "0..1")]
+    bounce_response: Option<f32>,
+    /// Solar layout: the innermost planet's size, as a share of the sun's, 0.1..1 (default 0.85).
+    #[arg(long, value_name = "0.1..1")]
+    solar_planet_inner: Option<f32>,
+    /// Solar layout: the outermost planet's size, as a share of the sun's, 0.1..1 (default 0.45).
+    #[arg(long, value_name = "0.1..1")]
+    solar_planet_outer: Option<f32>,
+    /// Solar layout: a moon's size, as a share of its planet's, 0.1..1 (default 0.6).
+    #[arg(long, value_name = "0.1..1")]
+    solar_moon: Option<f32>,
     /// Which solid takes which place: listed (metric order), simple (simplest first),
     /// complex (most complex first) or random.
     #[arg(long, value_name = "listed|simple|complex|random")]
@@ -258,6 +293,13 @@ struct Cli {
     /// Focus camera: glide time constant, seconds.
     #[arg(long, value_name = "SECS")]
     focus_tau: Option<f32>,
+    /// The camera's vertical field of view, degrees (10-120).
+    #[arg(long, value_name = "DEG")]
+    camera_fov: Option<f32>,
+    /// How far exploding solids' faces fly at full size, as a share of the
+    /// solid's diameter (0-2).
+    #[arg(long, value_name = "DIAMETERS")]
+    explode_radius: Option<f32>,
     /// Seconds per orbit.
     #[arg(long, value_name = "SECS")]
     orbit_period: Option<f32>,
@@ -309,7 +351,7 @@ struct Cli {
     #[arg(long, value_name = "N")]
     bg_waves: Option<u32>,
     /// Animated backgrounds' flow: the quasicrystal's wave phase speed in radians/s (0 = still,
-    /// negative = reverse; default 0.6); rain, ocean, julia and clouds move in proportion.
+    /// negative = reverse; default 0.6); rain, ocean, a fractal's Julia set and clouds move in proportion.
     #[arg(long, value_name = "RAD/S", allow_hyphen_values = true)]
     bg_wave_speed: Option<f32>,
     /// Rain background: raindrops rippling at once, 1..48 (default 12).
@@ -327,10 +369,30 @@ struct Cli {
     /// Ocean background: crest sharpness, 0 = plain sine waves (default 0.6).
     #[arg(long, value_name = "FLOAT")]
     bg_chop: Option<f32>,
-    /// Julia background: iterations, more = finer edge detail (default 28).
+    /// Fractal background: which fractal: julia, mandelbrot, burningship, newton,
+    /// sierpinski (default julia).
+    #[arg(long, value_name = "KIND")]
+    bg_fractal: Option<FractalKind>,
+    /// Fractal background: zoom into it forever, its iterations (detail) growing with the depth.
+    #[arg(long)]
+    bg_zoom: bool,
+    /// Fractal background: how fast the zoom dives, doublings of magnification a minute,
+    /// 0.5..60 (default 6).
+    #[arg(long, value_name = "PER_MIN")]
+    bg_zoom_rate: Option<f32>,
+    /// Colour cycling of the floor pattern (any but solid), cycles a minute; negative runs it
+    /// backwards (default 0 = off, up to 60).
+    #[arg(long, value_name = "PER_MIN", allow_hyphen_values = true)]
+    bg_cycle: Option<f32>,
+    /// How the floor pattern's colours follow the sound (screensaver with sound on): off, pulse
+    /// (its contrast swells with the loudness), beat (loud sounds push the colour cycle on), pitch (the
+    /// colours shift with the pitch).
+    #[arg(long, value_name = "MODE")]
+    bg_sound: Option<FloorSound>,
+    /// Fractal background: iterations, more = finer edge detail (default 28; the zoom adds 5 a doubling).
     #[arg(long, value_name = "N")]
     bg_julia_iter: Option<u32>,
-    /// Julia background: radius of the circle its constant drifts round (default 0.7885).
+    /// Fractal background, Julia set: radius of the circle its constant drifts round (default 0.7885).
     #[arg(long, value_name = "FLOAT")]
     bg_julia_shape: Option<f32>,
     /// Carpet background: scales the squares are cut out at (default 5).
@@ -387,10 +449,12 @@ fn apply_cli(cfg: &mut Config, cli: &Cli) -> Result<(), String> {
     set!(spp, bounces, fps_min, fps_max, ramp, char_aspect, aspect, aspect_mode, camera, orbit_period, orbit_dir, orbit_bob);
     set!(bg_lum, bg_pattern, bg_contrast, bg_scale, bg_sway, bg_sway_period, bg_rotate, bg_rotate_period, bg_waves, bg_wave_speed, bg_drops);
     set!(bg_ripple, bg_drop_life, bg_wind, bg_chop, bg_julia_iter, bg_julia_shape, bg_carpet_levels, bg_octaves, bg_roughness, bg_sectors, bg_tri_colors, bg_cell_edge, bg_cell_cycle);
-    set!(bg_dot_size, bg_dot_spacing, bg_dot_variability);
+    set!(bg_dot_size, bg_dot_spacing, bg_dot_variability, bg_fractal, bg_zoom_rate, bg_cycle, bg_sound);
     set!(legend_size, legend_opacity, legend_pos, tag_place);
-    set!(color, color_by, bg_color, layout, ordering, spacing, focus_zoom, focus_tau);
+    set!(color, color_by, bg_color, layout, ordering, spacing, focus_zoom, focus_tau, camera_fov, explode_radius);
     set!(distance_scale, orbit_center, orbit_velocity, orbit_inclination, orbit_eccentricity, orbit_variation);
+    set!(bounce_mode, bounce_height, bounce_period, bounce_offset, bounce_response);
+    set!(solar_planet_inner, solar_planet_outer, solar_moon);
     if let Some(n) = &cli.colors {
         cfg.colors = n.parse().unwrap_or(color::DEFAULT_COLORS);
     }
@@ -409,6 +473,9 @@ fn apply_cli(cfg: &mut Config, cli: &Cli) -> Result<(), String> {
     if cli.bg_invert_half {
         cfg.bg_invert_half = true;
     }
+    if cli.bg_zoom {
+        cfg.bg_zoom = true;
+    }
     if cli.gpu {
         cfg.gpu = true;
     }
@@ -420,6 +487,12 @@ fn apply_cli(cfg: &mut Config, cli: &Cli) -> Result<(), String> {
     }
     if let Some(p) = &cli.light_colors {
         cfg.dyn_palette = p.trim().to_string();
+    }
+    if let Some(s) = cli.light_style {
+        cfg.dyn_style = s;
+    }
+    if let Some(i) = cli.light_intensity {
+        cfg.dyn_intensity = i;
     }
     if cli.far_ground {
         cfg.far_ground = true;
@@ -572,6 +645,8 @@ fn list(what: ListWhat) {
                 println!("{:<13} {}", p.id(), p.describe());
             }
             println!("\nTiles alternate around --bg-lum by --bg-contrast; --bg-scale sets tile size (the quasicrystal's wavelength).");
+            let kinds: Vec<String> = FractalKind::ALL.iter().map(|k| format!("{} ({})", k.id(), k.label())).collect();
+            println!("Fractals (--bg-fractal): {}.", kinds.join(", "));
         }
         ListWhat::Gradients => {
             println!("{:<9} {:<32} DESCRIPTION", "GRADIENT", "SWATCH (32 colours)");
@@ -596,41 +671,39 @@ fn list(what: ListWhat) {
             println!("\nAlso: fill (default) or any W:H, e.g. --aspect 21:9");
         }
         ListWhat::Sensors => {
-            let mut sys = SystemSampler::new();
-            sys.sample(0.25); // prime counters
-            std::thread::sleep(Duration::from_millis(1000));
-            let m = sys.sample(1.0);
-            let mut gpu = GpuSampler::new();
-            let g = gpu.sample();
-            println!("GPU backend: {} ({})", gpu.backend_name(), g.map_or("n/a".into(), |g| format!("{:.0}%", g.util)));
-            println!("CPU: {}", m.cpu_total.map_or("n/a".into(), |c| format!("{c:.0}%")));
+            let (daemon, catalog, sample) = platomon::collector::probe().unwrap_or_else(|e| fail(format!("no metrics: {e}")));
+            let m = from_wire(&catalog, &sample.readings);
+            println!("From: {daemon}");
+            for s in &catalog.sources {
+                println!("  {}{}", s.name, if s.working { String::new() } else { format!(": {}", s.note) });
+            }
+            println!("\nCPU: {}", m.cpu_total.map_or("n/a".into(), |c| format!("{c:.0}%")));
             let cores: Vec<String> = m.cpu_cores.iter().map(|c| format!("{c:.0}")).collect();
             println!("Cores (use with cpu:N, or --split-cpu): {} [{}%]", cores.len(), cores.join(" "));
-            let mut sensors = platomon::collector::sensors::SensorSampler::new();
-            sensors.sample();
-            std::thread::sleep(Duration::from_millis(300));
-            let s = sensors.sample();
+            println!("GPU: {}", m.gpu_util.map_or("n/a".into(), |g| format!("{g:.0}%")));
+            if m.gpus.len() > 1 {
+                for g in &m.gpus {
+                    println!("  {:<40} {}", g.name, g.util.map_or("n/a".into(), |u| format!("{u:.0}%")));
+                }
+            }
+            let s = &m.sensors;
             let val = |v: Option<f32>, unit: &str, digits: usize| v.map_or("n/a".into(), |v| format!("{v:.digits$} {unit}"));
-            let g = g.unwrap_or(platomon::collector::gpu::GpuSample { util: 0.0, mem_util: None, temp: None, clock: None, clock_max: None });
-            println!("\nSensors ({}; GPU: {}):", sensors.sources(), gpu.backend_name());
-            println!("  cpu-temp {:>10}   gpu-temp {:>10}", val(s.cpu_temp, "\u{b0}C", 0), val(g.temp.or(s.gpu_temp), "\u{b0}C", 0));
-            println!(
-                "  cpu-freq {:>10}   gpu-freq {:>10}",
-                val(s.cpu_clock.or(m.sensors.cpu_clock), "MHz", 0),
-                val(g.clock.or(s.gpu_clock), "MHz", 0)
-            );
+            println!("\nSensors:");
+            println!("  cpu-temp {:>10}   gpu-temp {:>10}", val(s.cpu_temp, "\u{b0}C", 0), val(s.gpu_temp, "\u{b0}C", 0));
+            println!("  cpu-freq {:>10}   gpu-freq {:>10}", val(s.cpu_clock, "MHz", 0), val(s.gpu_clock, "MHz", 0));
             println!("  cpu-volt {:>10}   gpu-volt {:>10}", val(s.cpu_volt, "V", 3), val(s.gpu_volt, "V", 3));
             if cfg!(windows) && (s.cpu_volt.is_none() || s.cpu_temp.is_none()) {
-                println!("  (on Windows the CPU's voltage, and its temperature where there is no ACPI thermal zone,");
-                println!("   come from LibreHardwareMonitor or OpenHardwareMonitor while it runs)");
+                println!("  (on Windows the CPU's temperature and voltage come from LibreHardwareMonitor or");
+                println!("   OpenHardwareMonitor while it runs)");
             }
-            println!("\nDisks (use with disk-dev:NAME):");
+            println!("\nDisks (use with disk-dev:NAME and disk-temp:NAME):");
             if m.disks.is_empty() {
                 println!("  none with I/O counters (disk-dev will show n/a)");
             }
             for d in &m.disks {
                 let alt = d.alt.as_deref().map(|a| format!("  [{a}]")).unwrap_or_default();
-                println!("  {:<24}{alt:<14} r{:>8.2} w{:>8.2} MB/s", d.name, d.a_bps / 1e6, d.b_bps / 1e6);
+                let temp = d.temp.map_or(String::new(), |t| format!("  {t:.0} \u{b0}C"));
+                println!("  {:<24}{alt:<14} r{:>8.2} w{:>8.2} MB/s{temp}", d.name, d.a_bps / 1e6, d.b_bps / 1e6);
             }
             println!("\nNetwork adapters (use with nic:NAME):");
             if m.nics.is_empty() {
@@ -661,6 +734,7 @@ fn camera_params(cfg: &Config) -> CameraParams {
         focus_zoom: cfg.focus_zoom,
         focus_tau: cfg.focus_tau,
         auto_distance: cfg.auto_distance,
+        fov: cfg.camera_fov,
     }
 }
 
@@ -668,6 +742,8 @@ fn build_scene(cfg: &Config, slots: &[SlotSpec]) -> Scene {
     let mut scene = Scene::arranged(&layouts(slots), &anim_params(cfg), &camera_params(cfg), &cfg.arrangement(slots))
         .with_ground(&cfg.ground_params());
     scene.set_dynamic_lights(cfg.dyn_lights as usize, cfg.dyn_motion, &cfg.dyn_light_colors(), cfg.seed.unwrap_or(0));
+    scene.dyn_lights.set_look(cfg.dyn_style, cfg.dyn_intensity);
+    scene.set_bursting(&SlotSpec::bursting(slots), cfg.explode_radius);
     scene
 }
 
@@ -1043,6 +1119,7 @@ fn run(
         let tc = Instant::now();
         let stats_text = show_stats.then(|| {
             let extra = if governor.level() > 0 { format!(" | q-{}", governor.level()) } else { String::new() };
+            let extra = extra + collector.warning();
             ui::stats_line_fit(&metrics.readings(), fps.achieved_fps(), fps.target_fps(), &extra, cols as usize)
         });
         let stats = stats_text.as_deref().map(|text| StatsLine { text, row: area_h, width: cols as usize });
@@ -1080,6 +1157,7 @@ fn run(
             if show_debug {
                 let mut p = DebugPanel::new();
                 debug::program_rows(&mut p, started, frames);
+                p.row("metrics", collector.source().unwrap_or_else(|e| e));
                 p.section("frame")
                     .row(
                         "fps",

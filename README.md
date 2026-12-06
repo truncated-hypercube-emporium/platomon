@@ -31,16 +31,24 @@ platomon [OPTIONS]
 | `--curvature` | -10..10: the curvature of every solid that sets none of its own (-10 dished faces, hyperboloid-like; 0 flat; 10 spherical) | `0` |
 | `--truncation` | 0..1: the truncation of every solid that sets none of its own (0 none; 1 every corner cut down to its edges' midpoints) | `0` |
 | `--split-cpu` | one solid per logical core for each solid the whole CPU drives (32 solids at most) | off |
-| `--layout` | `rings` (on the ground), `sphere` (concentric spherical shells), `line` (one evenly spaced row), `stack` (one above another in the centre), `orbit` (one solid in the centre, the others orbiting it) or `solar` (a solar system: a sun, planets and moons; see *Solar layout*) | `rings` |
+| `--layout` | `rings` (on the ground), `sphere` (concentric spherical shells), `line` (one evenly spaced row), `stack` (one above another in the centre), `orbit` (one solid in the centre, the others orbiting it) `solar` (a solar system: a sun, planets and moons; see *Solar layout*) or `bounce` (every solid hopping back and forth on an arc; see *Bounce layout*) | `rings` |
 | `--ordering` | which solid takes which place: `listed` (metric order), `simple` (simplest first), `complex` (most complex first) or `random` | `listed` |
 | `--spacing` | neighbour spacing as a multiple of the standard, 0.25–4 (orbits: 10% × this of their radius apart) | `1` |
 | `--distance-scale` | each solid's size times 1 + N × (nearest neighbour's distance ÷ standard spacing − 1), −2–2; 0 = off | `0` |
-| `--solar-sun` | solar layout: a glowing sun light in the centre instead of the largest solid; every solid orbits | off |
+| `--solar-sun` | solar layout: a glowing sun light inside the busiest solid; every solid orbits the empty centre | off |
 | `--orbit-center` | orbit layout: the solid in the centre, `cpu`, `ram`, `net`, `disk`, `size` (largest now) or `spin` (fastest now) | `cpu` |
 | `--orbit-velocity` | orbit layout: angular speed of the innermost orbit, radians/s, 0.05–2 | `0.35` |
 | `--orbit-inclination` | orbit layout: tilt of the orbits, degrees, 0–90 | `15` |
 | `--orbit-eccentricity` | orbit layout: 0 = circles, up to 0.8 = long ellipses | `0.15` |
 | `--orbit-variation` | orbit layout: how much each orbit's spacing, speed, tilt, shape and direction differ, 0–1 | `0.3` |
+| `--solar-planet-inner` | solar layout: the innermost planet's size, as a share of the sun's, 0.1–1 | `0.85` |
+| `--solar-planet-outer` | solar layout: the outermost planet's size, as a share of the sun's, 0.1–1 | `0.45` |
+| `--solar-moon` | solar layout: a moon's size, as a share of its planet's, 0.1–1 | `0.6` |
+| `--bounce-mode` | bounce layout: the paths `centre` (through the middle), `offset` (beside it, at right angles to the centre) or `both` (alternately); or straight up and down in place, `wave` (one after another round the circle) or `together` | `centre` |
+| `--bounce-height` | bounce layout: how high a hop rises above where it lands, world units, 0.5–12 | `4` |
+| `--bounce-period` | bounce layout: seconds per hop, 0.5–8 | `2.5` |
+| `--bounce-offset` | bounce layout: an offset path's distance from the centre, as a share of the circle's radius, 0.1–0.9 | `0.5` |
+| `--bounce-response` | bounce layout: how much a solid's load sets its hops' height, 0–1 (0 = all full height) | `0.5` |
 | **Rendering** | | |
 | `--spp` | `N` (1–64) | 2 |
 | `--bounces` | `N` (0–8) | 2 |
@@ -53,17 +61,21 @@ platomon [OPTIONS]
 | `--aspect` | `fill`, preset or `W:H` | `fill` |
 | `--aspect-mode` | `letterbox\|crop` | `letterbox` |
 | **Camera** | | |
-| `--camera` | `static\|orbit\|focus\|tilt\|resonance` (focus: glide toward the busiest solid; tilt: orbit while rising 20–80° and back; resonance: orbit with three 20° waves per turn) | `static` |
+| `--camera` | `static\|orbit\|focus\|tilt\|resonance\|pendulum\|figure8\|swoop\|ellipse` (focus: glide toward the busiest solid; tilt: orbit while rising 20–80° and back; resonance: orbit with three 20° waves per turn; the last four are looping tracks, see *Looping camera tracks*) | `static` |
+| `--camera-fov` | the camera's vertical field of view, degrees, 10–120 (the horizontal widens with it) | 30 |
 | `--dyn-lights` | 0..10 small coloured lights moving among the solids (see *Dynamic lights*) | `0` |
-| `--light-motion` | `random`, `orbit` or `pogo`: how the dynamic lights move | `random` |
+| `--light-motion` | `random`, `orbit`, `pogo`, `trailing` or `leading`: how the dynamic lights move | `random` |
 | `--light-colors` | the dynamic lights' colours: `rainbow` or another gradient preset, `white`, or `match` (the solids' gradient) | `rainbow` |
+| `--light-style` | `gradient`, `circle` or `invisible`: how the dynamic lights themselves look | `circle` |
+| `--light-intensity` | the dynamic lights' brightness, `1` to `15` times the standard | `1` |
 | `--no-floor-clearance` | flag: solids rest just above the floor instead of floating so their largest halo clears it | off |
 | `--far-ground` | flag: extended floor, drawn 8x further out toward the horizon; past the normal distance it is shaded in closed form (averaged pattern, exact light, no sampling), about +0–0.4 ms per frame | off |
 | `--tag-fixed-length` | flag (beside, below and trailing tags): tag leader lines keep one length, following each solid as it grows and shrinks, and only lengthen to keep a tag off another solid | off |
 | `--tag-place` | where tags go: `circle` (round the picture's centre, nearest each solid), `beside`, `corner` (stacked in the corners), `below` or `trailing` (behind moving solids) | `circle` |
-| `--auto-distance` | flag: dynamic camera distance, moving in and out so every solid stays in frame (all cameras but focus) | off |
+| `--auto-distance` | flag: dynamic camera, following the solids' average position and moving in and out so every solid stays in frame (all cameras but focus) | off |
 | `--focus-zoom` | `0..1`: 0 = only turn toward the busiest solid, 1 = close-up | 0.6 |
 | `--focus-tau` | glide time constant, seconds | 1.5 |
+| `--explode-radius` | how far exploding solids' faces fly at full size, as a share of the solid's diameter, 0–2 | 0.75 |
 | `--orbit-period` | seconds per revolution | 60 |
 | `--orbit-dir` | `random\|cw\|ccw` (seen from above) | `random` |
 | `--orbit-radius` | world units | fit to layout |
@@ -72,7 +84,7 @@ platomon [OPTIONS]
 | `--seed` | `U64`, makes `random` repeatable | random |
 | **Background** | | |
 | `--bg-lum` | `0..10`: 5 = original, **0 = no background surface** | 5 |
-| `--bg-pattern` | `solid\|checker\|diamond\|brick\|triangles\|hex\|radial\|quasicrystal\|rain\|ocean\|julia\|carpet\|clouds\|polka\|voronoi` | `solid` |
+| `--bg-pattern` | `solid\|checker\|diamond\|brick\|triangles\|hex\|radial\|quasicrystal\|rain\|ocean\|fractal\|carpet\|clouds\|polka\|voronoi` (`julia`, the old name of `fractal`, still works) | `solid` |
 | `--bg-contrast` | `0..1`, tile tone spread around `--bg-lum` | 0.5 |
 | `--bg-scale` | tile size, world units (a full-size solid is 2 across) | 1.0 |
 | `--bg-scroll` | `DX:DY` world units/s across the floor (the x, y plane; z is up, +y away from the camera's starting view), e.g. `0.5:0` or `-0.2:0.3` | `0:0` |
@@ -81,11 +93,15 @@ platomon [OPTIONS]
 | `--bg-rotate` | `off\|cw\|ccw`, about the camera's focal point (seen from above) | `off` |
 | `--bg-rotate-period` | seconds per revolution | 60 |
 | `--bg-waves` | quasicrystal: plane waves, 3..24 (its rotational symmetry) | 7 |
-| `--bg-wave-speed` | flow of the moving patterns: the quasicrystal's wave phase speed, radians/s (0 = still, negative = reverse); rain, ocean, julia and clouds move in proportion (0.6 = their natural pace) | 0.6 |
+| `--bg-wave-speed` | flow of the moving patterns: the quasicrystal's wave phase speed, radians/s (0 = still, negative = reverse); rain, ocean, the fractal's Julia set and clouds move in proportion (0.6 = their natural pace) | 0.6 |
 | `--bg-drops` | rain: raindrops rippling at once, 1..48 | 12 |
 | `--bg-ripple`, `--bg-drop-life` | rain: distance between ripples (tiles); seconds a drop's rings last | 0.9, 4.5 |
 | `--bg-wind`, `--bg-chop` | ocean: wind direction (degrees); crest sharpness (0 = plain sine waves) | 30, 0.6 |
-| `--bg-julia-shape`, `--bg-julia-iter` | julia: radius of the circle the constant drifts round; iterations (edge detail) | 0.7885, 28 |
+| `--bg-fractal` | fractal: `julia\|mandelbrot\|burningship\|newton\|sierpinski` | `julia` |
+| `--bg-zoom`, `--bg-zoom-rate` | fractal: zoom into it forever; how fast, doublings of magnification a minute (0.5–60) | off, 6 |
+| `--bg-cycle` | colour cycling of any pattern but solid: cycles a minute through the palette (negative: backwards; up to 60) | 0 (off) |
+| `--bg-sound` | how the pattern's colours follow the sound (the Windows screensaver only): `off\|pulse\|beat\|pitch` | `off` |
+| `--bg-julia-shape`, `--bg-julia-iter` | fractal: radius of the circle the Julia set's constant drifts round; iterations at the top (edge detail; the zoom adds 5 a doubling) | 0.7885, 28 |
 | `--bg-carpet-levels` | carpet: sizes of square cut out | 5 |
 | `--bg-tri-colors` | triangles: how many tones (colours of the palette) the triangles take, 2–8; triangles sharing an edge never match | 2 |
 | `--bg-cell-edge` | voronoi: width of the dark edges between cells, tiles 0–0.3 (0 = none) | 0.06 |
@@ -145,12 +161,32 @@ light they gave, at the same brightness, so the glyph or pixel still follows its
 from them doesn't bounce on (that would cost one more shadow ray per light per bounce); each light
 costs about one more shadow ray per sample.
 
-- `--light-motion` (the *Light movement* drop-down): `random` wanders each light smoothly over and
-  among the solids; `orbit` circles each round the scene at its own radius, height, speed and
-  direction; `pogo` hops each from spot to spot in high arcs, touching down just above the floor.
-- `--light-colors` (the *Light colours* drop-down in *Appearance*): the lights' colours, spread
+- `--light-motion`: `random` wanders each light smoothly over and
+  among the solids; `orbit` circles each round a solid of its own, on its own tilted orbit; `pogo`
+  hops each from spot to spot in high arcs, touching down just above the floor; `trailing` keeps
+  each behind a solid of its own along its way and `leading` ahead of it, swaying a little (a solid
+  that stands still counts as heading round the centre, anticlockwise). Every solid gets a light
+  before any gets a second.
+- `--light-colors`: the lights' colours, spread
   evenly along a gradient (`rainbow`, the default, gives each its own hue; any preset from `--list
   gradients`), `white`, or `match` (the solids' gradient). Each is used at full brightness.
+- `--light-style`: how the lights themselves look; what they light is
+  the same. `gradient` draws a soft radial glow over whatever is behind the light, at full
+  radiance in a core a fifth of the light's size, falling with the 4th power of the distance
+  outside and fading out at 2 light radii (further when brighter: x16 would reach twice as far);
+  `circle` (the default) a solid disc;
+  `invisible` nothing, only their light and shadows. The solar layout's sun is always a disc.
+- A solid with a light inside it doesn't block that light: it lights what is outside, and shows
+  through the solid's surface. Other solids cast shadows as ever.
+- `--light-intensity` (x1–x15): the lights' radiance as a multiple of
+  the standard one. Light falls off with the square of distance, so x4 lights a surface twice as
+  far away as brightly.
+- Light reactivity (the Windows screensaver only; it listens to what the sound
+  halo does): loudness sets the lights' brightness, from 15% of the light intensity in silence
+  to all of it when loud, and pitch their colour: the sound's place on the spectrum (the
+  tilt-corrected bands' centre of mass, smoothed over a third of a second and held through
+  silence) picks a hue from red (bass) through yellow, green, cyan and blue to violet (treble),
+  each light a slightly different shade. Off, they keep their colours and intensity as set.
 
 Both renderers draw them, in characters and in discrete pixels.
 
@@ -178,12 +214,13 @@ angles, which removes the moiré and flicker where tiles shrink below a cell tow
 seen from high up.
 ### Dynamic camera distance
 
-`--auto-distance` (*Dynamic camera distance* in the screensaver) keeps every solid in frame by
-moving the camera in and out along its line to the look-at point. Each frame it finds the closest
-distance (0.35x to 3x the camera's own) at which every solid's bounding sphere, at its current size,
-fits inside the view with 10% to spare, and backs out at once when a solid would leave the frame but
-comes back in gently (1.5 s). It works with the static, orbit, tilt and resonance cameras; the focus
-camera keeps its own close-ups.
+`--auto-distance` keeps every solid in frame. The
+camera looks at the solids' average position, gliding after it as they move (1 s), and moves in and
+out along its line to that point. Each frame it finds the closest distance (0.35x to 6x the camera's
+own) at which every solid's bounding sphere, at its current size (an exploding solid's as far as its
+faces fly), fits inside the view with 10% to spare, and backs out at once when a solid would leave
+the frame but comes back in gently (1.5 s). It works with every camera but focus, which keeps its own
+close-ups.
 
 ### Resonance camera
 
@@ -191,6 +228,19 @@ camera keeps its own close-ups.
 elevation rises and falls sinusoidally three times over a 20° range centred on the overview's
 elevation, and its distance breathes ±8% in step, so the closed path is a three-lobed rosette that
 repeats every orbit.
+
+### Looping camera tracks
+
+Four more cameras follow closed tracks that repeat seamlessly once per `--orbit-period`, always
+looking at the solids and staying between 20° and 80° above them:
+
+- `pendulum`: swings 70° to either side of the front and back, easing at each end.
+- `figure8`: a figure eight in front of the solids, 50° to either side and 12° up and
+  down, twice up and down per swing.
+- `swoop`: orbits while swooping, 20° lower and 25% closer on one side, as much higher and
+  further back on the other.
+- `ellipse`: orbits on an ellipse, 30% closer past two sides and 30% further past the
+  other two.
 
 ### Line and stack layouts, ordering and spacing
 
@@ -213,26 +263,65 @@ heights and camera framing allow for the largest size it can give.
 
 ### Solar layout
 
-`--layout solar` (*Solar* in the Layout drop-down) builds a solar system. The largest solid sits in
+`--layout solar` builds a solar system. The largest solid sits in
 the centre as the sun. The larger half of the others orbit it as planets, the largest innermost,
 on circular orbits that widen outward and slow as their radius to the power 1.5 (Kepler's third
 law). The smaller half circle the planets as moons, about 2.4 times quicker, the largest moons
-round the largest planets. Roles follow the solids' sizes (their size inputs): a solid that has
+round the largest planets. The bodies get progressively smaller outward: the sun is full size, the
+planets go evenly from 85% of it (the innermost) down to 45% (the outermost), and each moon is 60% of its
+planet's size, 15% less again for each moon ring further out (never under 15% of the sun). The three
+shares are set by `--solar-planet-inner`, `--solar-planet-outer`, `--solar-moon`, 0.1 to 1 each; an outer size above the
+inner one makes the planets grow outward), and the rings are spaced for them. A solid
+that changes role glides to its new size. Roles follow the solids' sizes (their size inputs): a solid that has
 outgrown another by a clear margin for 1.5 s swaps roles with it and glides to its new place on a
 critically damped spring, so nothing jumps. Each moon's ring clears its planet and the ring inside
 it, and a planet never meets the sun, another planet or its own moons while the roles hold (the
-rings are spaced for solids three quarters of full size, so the moons of neighbouring planets can
+rings are spaced for each body at three quarters of its role's size, so the moons of neighbouring planets can
 pass close, as crossing orbits do in the orbit layout). The orbit settings apply: `--orbit-velocity` (the innermost planet's speed),
 `--orbit-inclination` (moons tilt half as much again) and `--orbit-variation` (each orbit's own
 tilt, speed and starting point; above 0.5 every third planet goes the other way). Eccentricity
 doesn't apply (the orbits are circles), nor does distance scaling (the rings are spaced for every
 solid at full size).
 
-`--solar-sun` puts a glowing sun light in the centre instead
-of the largest solid, and every solid then orbits as a planet or a moon. The sun lights what the
+`--solar-sun` puts a glowing sun light inside the busiest
+solid (it glides over when another becomes the busiest), and every solid then orbits the empty
+centre as a planet or a moon. The sun shines through its own solid's surface, lights what the
 camera sees with soft shadows and tints it its warm colour, as the dynamic lights do (see *Dynamic
 lights*). It swells and brightens with the system's mean activity, and the scene's own light dims
 to half so the sun leads.
+
+### Bounce layout
+
+`--layout bounce` sets every solid hopping back and forth
+across the floor on a parabolic arc: it lands at one end of its path, leaves again at once and lands
+at the other end, and so on. Seen from above, each path is a straight chord of a circle round the
+centre of the floor, and the paths are spread evenly round it. `--bounce-mode`
+says where they run:
+
+- `centre`: every path is a diameter, so every arc tops out right above the
+  middle of the floor.
+- `offset`: every path is moved to the side of the centre by
+  `--bounce-offset` (a share of the circle's radius), still at right angles to the
+  line from the centre, so every arc faces the middle.
+- `both`: alternately one and the other.
+- `wave`: no path at all; every solid bounces straight up and down over its own
+  spot round the circle (spaced a solid's width apart; one alone sits in the middle), one after
+  another so a wave runs round the circle.
+- `together`: the same, all hopping at once.
+
+Every hop takes the same time, `--bounce-period` seconds, so the
+solids keep their places in the rhythm. Their timing is worked out when the layout is made so that
+no two ever come within a solid's width of each other seen from above, wherever their paths cross
+(the solids through the centre cross it one after another). The circle is widened until that
+holds, so many solids through the centre need a wider floor than the same number offset.
+`--bounce-height` is how high a hop rises above where the
+solid lands. `--bounce-response` lets each solid's load set its
+hops' height: at 0 every hop is the full height; at 1 an idle solid's hops rise only a fifth of it
+and a busy one's the full height. Each hop takes its height as it leaves the floor, so a solid never
+jumps in mid-air, and since the timing keeps the solids apart seen from above, any heights are
+safe. The solids land with their largest halo clear of the floor (as the rings float), and
+distance scaling doesn't apply. A random look keeps the path but rolls its own height, period and
+offset unless those are set.
 
 ### Orbit layout
 
@@ -354,16 +443,54 @@ each other. With `--bg-pattern solid` (the default) motion has nothing visible t
 | `diamond` | checkerboard rotated 45° |
 | `brick` | checkerboard, alternate rows offset half a tile |
 | `triangles` | equilateral triangles, alternating; with *Triangle colours* (`--bg-tri-colors`) above 2, in that many tones of the palette, no two triangles sharing an edge alike |
-| `voronoi` | Voronoi cells, about one per tile, round seeds that slowly wander (at the flow speed, `--bg-wave-speed`), each cell's colour drifting through the palette at its own pace (*Cell colour speed*, `--bg-cell-cycle`), with dark edges between them (*Cell edges*, `--bg-cell-edge`) |
+| `voronoi` | Voronoi cells, about one per tile, round seeds that slowly wander (at the flow speed, `--bg-wave-speed`), each cell's colour drifting through the palette at its own pace (`--bg-cell-cycle`), with dark edges between them (`--bg-cell-edge`) |
 | `hex` | hexagonal tiles, three tones |
 | `radial` | rings × 12 sectors around the focal point |
 | `quasicrystal` | `--bg-waves` plane waves at evenly spaced angles, summed and folded into bands: a never-repeating, many-fold symmetric tiling that flows (`--bg-wave-speed`) |
 | `rain` | a raindrop simulation: `--bg-drops` drops land at random places, each sending out a ring of ripples (a short wave train behind a front spreading at about 1.4 tiles/s, ripples 0.9 tiles apart) that weakens as it spreads and fades over its 3–6 s life, when a new drop lands somewhere else; overlapping rings add up |
 | `ocean` | an approximate ocean surface: 12 waves round a random wind direction, wavelengths from 4 tiles down by a factor 0.76, taller the longer, each moving at its deep-water speed (√(g/k): long swells overtake short chop), with sharpened crests and flat troughs |
-| `julia` | the Julia set fractal (4 tiles per unit), in bands by how fast points escape, its constant drifting slowly round a circle of radius 0.7885 so the set keeps changing shape |
+| `fractal` | a fractal (`--bg-fractal`, 4 tiles per unit of the complex plane): the **Julia set** (the default; the old `julia` pattern), in bands by how fast points escape, its constant drifting slowly round a circle of radius 0.7885 so the set keeps changing shape; the **Mandelbrot set**; the **Burning Ship** (the Mandelbrot iteration on the absolute values of z's parts); **Newton**'s fractal of z³ − 1 (three tones by the root each point runs to, banded by how many steps it took); or the **Sierpinski triangle** (light triangles, dark holes, the largest 16 tiles across, repeating). See *Infinite zoom* below |
 | `carpet` | the Sierpinski carpet fractal: squares cut out at five scales, the smallest a third of a tile |
 | `clouds` | fractal (Brownian) noise: five octaves of value noise, each twice as fine and half as strong, drifting |
 | `polka` | polka dots `--bg-dot-size` across on a triangular lattice `--bg-dot-spacing` apart (rows offset half a spacing, each dot with six equidistant neighbours); `--bg-dot-variability` spreads both (random sizes, dots nudged off the lattice); `--bg-invert-half` inverts one half of the floor, dark dots on light. Dots much smaller than a tile fade to the floor's mean tone sooner with distance, so they don't flicker |
+
+**Infinite zoom** (`--bg-zoom`). The fractal floor dives
+toward a point whose detail never runs out, its magnification doubling `--bg-zoom-rate` times a
+minute (0.5–60; 6 = twice as close every 10 seconds), about the floor's centre. Its
+iterations grow with the depth (5 more a doubling, up to 1000), so the set's edge stays sharp all the
+way down. The points: for the Mandelbrot set, Misiurewicz points (a branch tip at i, where three
+branches meet, the antenna, two on the main bulb's edge), whose orbits land on a strongly repelling
+cycle so the set is self-similar there ever deeper; for the Burning Ship its antenna, the armada of
+small ships beside it and its bow; for a Julia set its repelling fixed point, which drifts with the
+constant; for Newton's fractal 0, where every scale holds the three basins' meeting again. Single
+precision runs out about 20 doublings in, so these are iterated as a small difference from a reference
+orbit of the point computed in double precision (perturbation, restarted from the orbit's beginning
+whenever the difference outgrows the point: rebasing), on the CPU and the GPU alike. Each dive goes
+40 doublings (a trillion times closer), fades through grey and starts again at the next point. The
+Sierpinski triangle repeats itself exactly: its dive closes in on the point its right, top and left
+sub-triangles fix in turn, so every 3 doublings the view is the same again and it never stops.
+
+**Keeping the edge in view.** The camera sees only so much of the floor round its centre (about 6
+world units, a fraction of a tile when the tiles are big), and the set's edge must run through that
+part. The Julia set is always centred on its fixed point, which lies on the edge. A still Mandelbrot
+set or Burning Ship is centred on the liveliest place near the set's middle, judged over the view:
+the one whose tones vary most, the more the nearer the set it reaches, and the less the more they
+speckle (the Burning Ship's dust, only noise on screen). Diving, the zoom **steers**: about every
+second (every half doubling at high speeds) it looks over the view for the liveliest place and
+glides there, faster than the zoom closes in, so it keeps diving into the busiest parts of the
+edge instead of a smooth band beside it; when nothing in view is lively it looks up to 256 times
+further afield and glides over. Each dive starts at one of the points above and wanders from it.
+
+**Colour cycling and sound colouring** (`--bg-cycle`, `--bg-sound`; for every pattern but
+plain). Cycling moves every tone round the
+palette at `--bg-cycle` cycles a minute: each tone travels round the cosine it sits on, so a
+checker's squares swap light and dark through the colours between, and the fractals' escape bands
+flow outward from the set (the set itself, Newton's basins and the Sierpinski triangle cycle like
+the tiles). Sound colouring, in the Windows screensaver with a sound source: **pulse**, the
+pattern's contrast swells with the loudness (0.35 to 1.6 times) and fades in quiet; **beat**, loud
+sounds push the colour cycle on (up to 0.6 cycles a second at full loudness), so the colours lurch
+with the beat, on top of any steady cycling; **pitch**, the colours shift round the palette with the
+sound's place on the spectrum (half a cycle from bass to treble, smoothed over 0.6 s).
 
 ### Legend and wireframe
 
@@ -418,10 +545,20 @@ font is only a few pixels high:
 | `cpu-temp`, `gpu-temp` | temperature, 30 °C → 0 to 95 °C → 1 | temperature | truncated-tetrahedron, truncated-dodecahedron |
 | `cpu-freq`, `gpu-freq` | clock ÷ the most it reaches (the CPU's nominal clock, the GPU's rated maximum, else 1 GHz, raised by any higher clock seen) | clock | cuboctahedron, icosidodecahedron |
 | `cpu-volt`, `gpu-volt` | core voltage across the range seen since the start (at least 0.25 V wide) | voltage | truncated-octahedron, rhombic-triacontahedron |
+| `disk-temp[:NAME]` | one disk's temperature (without a name, the hottest's), 30 °C → 0 to 95 °C → 1 | temperature | rhombicuboctahedron |
+| `sound[:CHANNEL]` | the sound's level, auto-gained to the last few seconds | level | truncated-icosahedron |
+| `sound-bass`, `sound-mid`, `sound-treble` `[:CHANNEL]` | one part of the spectrum (below 250 Hz, to 4 kHz, above), auto-gained | level | cube, octahedron, icosahedron |
+| `sound-pitch[:CHANNEL]` | where the sound sits on the spectrum, 0 = bass to 1 = treble | pitch | dodecahedron |
 
 `nic` and `disk-dev` without a name follow the busiest instance and can appear several times with
 different names. `platomon --list sensors` shows the names this machine has. Disks also match by
-mount point, e.g. `disk-dev:C:\` or `disk-dev:/home`.
+mount point, e.g. `disk-dev:C:\` or `disk-dev:/home`, and `disk-temp` takes the same names.
+
+The sound metrics hear the Windows screensaver's sound source, so solids there can be driven by
+sound alone, with no performance metric; platomon itself has no sound source, so here they stay
+silent. `CHANNEL` picks a channel: `mix`, `left`, `right`, `centre`, `lfe`,
+`rear-left`, `rear-right`, `side-left`, `side-right`, or `1` to `8`. They follow the sound at the
+screensaver's own response, not `--smoothing`.
 
 The first seven work on Linux, macOS and Windows with any GPU vendor. The temperatures, clocks and
 voltages depend on what the machine reports:
@@ -432,7 +569,20 @@ voltages depend on what the machine reports:
 | CPU clock | PDH: nominal clock × *% Processor Performance* (so boost shows) | the cores' mean clock |
 | CPU voltage | LibreHardwareMonitor / OpenHardwareMonitor only (the CPU's core voltage, else the motherboard's Vcore) | hwmon `Vcore` |
 | GPU temperature, clock | NVIDIA: NVML. AMD: the driver's ADL (Overdrive 8 on Navi and later, 5/6 on older GCN such as the HD 7000s). Else the hardware monitor | `amdgpu` hwmon |
-| GPU voltage | AMD: ADL. Else the hardware monitor (NVIDIA reports none) | `amdgpu` hwmon |
+| GPU voltage | NVIDIA: NVAPI (an undocumented call: not every card and driver answers it). AMD: ADL. Else the hardware monitor | `amdgpu` hwmon |
+| Disk temperature | the storage driver's (NVMe, some SATA), else the disk's SMART data; none behind a RAID controller or USB adapter | none yet |
+
+With several GPUs the GPU metrics are all the busiest one's, never a mix: each NVIDIA card has its
+own readings, and an AMD or Intel GPU beside it has its own.
+
+Disk temperatures need no administrator rights (disks behind a RAID controller or a USB adapter
+give none). A solid-state disk is read every 5 seconds and a
+spinning one once a minute, but a spinning disk is left alone while it is asleep, or when nothing has
+read or written it since the last reading, so that asking doesn't keep it awake; after 10 minutes
+like that its reading becomes `n/a` until it is used again.
+
+platomon samples this machine in its own process, through `daemon/driver` (the readings) and
+`daemon/proto` (the metrics types).
 
 `platomon --list sensors` prints what this machine gives. When a metric is unavailable on a
 particular machine, its solid sits at minimum scale with idle spin and the stats bar shows `n/a`.
@@ -576,7 +726,10 @@ platomon --bg-pattern quasicrystal --bg-lum 7 --bg-contrast 1 --bg-scale 3   # f
 platomon --bg-pattern quasicrystal --bg-waves 5 --bg-wave-speed 0 --bg-rotate ccw  # still Penrose-like 5-fold floor, turning
 platomon --bg-pattern rain --bg-lum 7 --bg-contrast 1 --bg-drops 20        # a shower of ripples
 platomon --bg-pattern ocean --bg-lum 6 --bg-contrast 0.9 --bg-scale 2      # rolling swell
-platomon --bg-pattern julia --bg-lum 7 --bg-contrast 1 --bg-wave-speed 2   # a Julia set changing shape quickly
+platomon --bg-pattern fractal --bg-lum 7 --bg-contrast 1 --bg-wave-speed 2   # a Julia set changing shape quickly
+platomon --bg-pattern fractal --bg-fractal mandelbrot --bg-zoom --bg-zoom-rate 12 --bg-contrast 1   # dive into the Mandelbrot set
+platomon --bg-pattern fractal --bg-fractal sierpinski --bg-zoom --bg-scale 2   # a dive into the Sierpinski triangle that never ends
+platomon --bg-pattern hex --bg-contrast 1 --bg-cycle 6   # hexagons cycling slowly through the palette
 platomon --bg-pattern triangles --bg-scale 0.6 --bg-contrast 1 --bg-scroll -0.5:0
 platomon --bg-pattern radial --bg-rotate ccw --bg-rotate-period 20 --camera orbit --orbit-dir cw   # floor and camera turn against each other
 platomon --bg-pattern diamond --bg-rotate cw --bg-rotate-period 30 --bg-scroll 0.4:0 --bg-sway 0.5 # rotate, scroll and sway at once
@@ -680,8 +833,8 @@ cargo run --release --example ground_bench  # frame time with the background off
 
 ## Notes
 
-- **GPU backends**, in order: NVML (feature `nvidia`, no link-time dependency) → Linux sysfs
-  `gpu_busy_percent` (AMD) → sysinfo `Gpus` (Windows PDH, macOS).
+- **GPU backends**: NVML for NVIDIA cards (feature `nvidia`, no link-time dependency); for the rest
+  Linux sysfs `gpu_busy_percent` (AMD), else sysinfo `Gpus` (Windows PDH, macOS).
 - **Feedback guard**: platomon's own CPU (per-core % ÷ cores) is subtracted from system CPU.
 - **Activity score**: weighted mean over available metrics. For RAM it uses the rate of change, since
   a fill level isn't activity.

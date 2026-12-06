@@ -42,6 +42,10 @@ jobs:
         run: cargo test ${{ env.FLAGS }} --lib -- --ignored --test-threads=1
       - name: Clippy
         run: cargo clippy --all-targets ${{ env.FLAGS }} -- -D warnings
+      - name: Readings and protocol crates
+        run: |
+          cargo test -p platomon-proto -p platomon-driver
+          cargo clippy --all-targets -p platomon-proto -p platomon-driver -- -D warnings
       - name: Smoke test (no terminal needed)
         run: |
           cargo run --release ${{ env.FLAGS }} -- --print-config

@@ -7,14 +7,15 @@ use std::path::{Path, PathBuf};
 use crate::aspect::AspectMode;
 use crate::clock::FpsCurve;
 use crate::color::{self, ColorBy, ColorMap, Gradient, HaloColor};
-use crate::scene::{Arrangement, DISTANCE_SCALE_RANGE, Layout, OrbitCenter, OrbitParams, Ordering, SPACING_RANGE};
+use crate::scene::{Arrangement, BounceMode, BounceParams, SolarSizes, DISTANCE_SCALE_RANGE, Layout, OrbitCenter, OrbitParams, Ordering, SPACING_RANGE};
 use crate::drive::{Binding, Curve, DELTA_PERIOD_RANGE, INPUTS, Input, MAX_SOLIDS, Trunc};
-use crate::scene::lights::{LightMotion, MAX_DYN_LIGHTS};
+use crate::scene::lights::{INTENSITY_RANGE, LightMotion, LightStyle, MAX_DYN_LIGHTS};
 use crate::scene::sdf::{CURVATURE_RANGE, TRUNCATION_RANGE};
 use crate::metrics::{MetricKind, MetricSpec};
 use crate::overlay::{LEGEND_SIZE_MAX, LEGEND_SIZE_MIN, LegendParams, LegendPos, TagPlace};
 use crate::scene::camera::{CameraMode, OrbitDir};
 use crate::scene::ground::{self, GroundParams, Pattern, PatternShape, Spin};
+use crate::scene::{FloorSound, FractalKind};
 use crate::scene::sdf::SolidKind;
 
 /// Most solids shown at once.
@@ -40,9 +41,10 @@ impl Default for Weights {
 }
 
 impl Weights {
-    /// A temperature, clock or voltage weighs as its CPU or GPU.
+    /// A temperature, clock or voltage weighs as its CPU, GPU or disk.
     pub fn get(&self, k: MetricKind) -> f32 {
         match k {
+            MetricKind::DiskTemp => self.disk_dev,
             _ if k.is_sensor() => {
                 if k.is_gpu() { self.gpu } else { self.cpu }
             }
@@ -221,6 +223,22 @@ pub struct Config {
     pub orbit_eccentricity: f32,
     /// Orbit layout: spread of the other orbit settings between orbits, 0..=1.
     pub orbit_variation: f32,
+    /// Bounce layout: the paths through the centre, beside it, or both.
+    pub bounce_mode: BounceMode,
+    /// Bounce layout: how high a hop rises, world units (0.5..=12).
+    pub bounce_height: f32,
+    /// Bounce layout: seconds per hop (0.5..=8).
+    pub bounce_period: f32,
+    /// Bounce layout: an offset path's distance from the centre, as a
+    /// share of the circle's radius (0.1..=0.9).
+    pub bounce_offset: f32,
+    /// Bounce layout: how much a solid's load sets its hops' height, 0..=1.
+    pub bounce_response: f32,
+    /// Solar layout: the innermost and outermost planet's size, as shares of
+    /// the sun's, and a moon's, as a share of its planet's (0.1..=1).
+    pub solar_planet_inner: f32,
+    pub solar_planet_outer: f32,
+    pub solar_moon: f32,
 
     // --- camera ---
     pub camera: CameraMode,
@@ -238,9 +256,14 @@ pub struct Config {
     pub focus_zoom: f32,
     /// Focus camera: glide time constant, seconds.
     pub focus_tau: f32,
-    /// Move the camera in and out so every solid stays in frame (all
-    /// cameras but focus).
+    /// Move the camera in and out so every solid stays in frame, looking at
+    /// their average position (all cameras but focus).
     pub auto_distance: bool,
+    /// The camera's vertical field of view, degrees.
+    pub camera_fov: f32,
+    /// How far exploding solids' faces fly at full size, as a share of the
+    /// solid's diameter.
+    pub explode_radius: f32,
     /// Draw the ground plane 8x further out, shaded cheaply (averaged, no
     /// sampling) past the normal render distance.
     pub far_ground: bool,
@@ -249,9 +272,16 @@ pub struct Config {
     /// solids' gradient).
     pub dyn_lights: u32,
     pub dyn_motion: LightMotion,
-    /// Solar layout: a glowing sun in the centre instead of the largest solid.
+    /// Solar layout: a glowing sun inside the busiest solid; every solid orbits.
     pub solar_sun: bool,
     pub dyn_palette: String,
+    /// How the dynamic lights look (gradient, circle or invisible), their
+    /// intensity (1..=15 times the standard radiance), and light
+    /// reactivity: the sound's loudness sets their radiance and its pitch
+    /// their colour.
+    pub dyn_style: LightStyle,
+    pub dyn_intensity: f32,
+    pub dyn_react: bool,
     /// Minimum floor distance: solids float so even their largest halo
     /// clears the floor (off: they rest just above it).
     pub floor_clearance: bool,
@@ -299,9 +329,19 @@ pub struct Config {
     /// Ocean: wind direction (degrees) and crest sharpness.
     pub bg_wind: f32,
     pub bg_chop: f32,
-    /// Julia set: iterations, and the radius its constant drifts round.
+    /// Fractal: iterations at the top (the zoom adds more), and the radius
+    /// the Julia set's constant drifts round.
     pub bg_julia_iter: u32,
     pub bg_julia_shape: f32,
+    /// Fractal: which one, whether it zooms in forever, and how fast
+    /// (doublings of magnification a minute).
+    pub bg_fractal: FractalKind,
+    pub bg_zoom: bool,
+    pub bg_zoom_rate: f32,
+    /// Colour cycling of every floor pattern, cycles a minute (0 = off).
+    pub bg_cycle: f32,
+    /// How the floor's colours follow the sound (screensaver).
+    pub bg_sound: FloorSound,
     /// Sierpinski carpet: scales holes are cut at.
     pub bg_carpet_levels: u32,
     /// Clouds: octaves, and each finer octave's strength.
@@ -345,6 +385,9 @@ pub struct Config {
     /// metric key → ring index (0 = innermost).
     pub rings: BTreeMap<String, u32>,
     pub weights: Weights,
+    /// The screensaver settings dialog's table (platomon-scr): not platomon's own.
+    #[serde(skip_serializing)]
+    pub screensaver: Option<toml::Value>,
 }
 
 impl Default for Config {
@@ -397,14 +440,27 @@ impl Default for Config {
             orbit_inclination: OrbitParams::default().inclination,
             orbit_eccentricity: OrbitParams::default().eccentricity,
             orbit_variation: OrbitParams::default().variation,
+            bounce_mode: BounceParams::default().mode,
+            bounce_height: BounceParams::default().height,
+            bounce_period: BounceParams::default().period,
+            bounce_offset: BounceParams::default().offset,
+            bounce_response: BounceParams::default().response,
+            solar_planet_inner: SolarSizes::default().planet_inner,
+            solar_planet_outer: SolarSizes::default().planet_outer,
+            solar_moon: SolarSizes::default().moon,
             focus_zoom: 0.6,
             focus_tau: 1.5,
+            camera_fov: crate::scene::CameraParams::default().fov,
+            explode_radius: crate::scene::EXPLODE_RADIUS_DEFAULT,
             auto_distance: false,
             far_ground: false,
             dyn_lights: 0,
             dyn_motion: LightMotion::Random,
             solar_sun: false,
             dyn_palette: "rainbow".into(),
+            dyn_style: LightStyle::Circle,
+            dyn_intensity: 1.0,
+            dyn_react: false,
             floor_clearance: true,
             tag_fixed_len: false,
             tag_place: TagPlace::Circle,
@@ -434,6 +490,11 @@ impl Default for Config {
             bg_chop: PatternShape::default().chop,
             bg_julia_iter: PatternShape::default().julia_iter,
             bg_julia_shape: PatternShape::default().julia_shape,
+            bg_fractal: FractalKind::Julia,
+            bg_zoom: false,
+            bg_zoom_rate: PatternShape::default().zoom_rate,
+            bg_cycle: 0.0,
+            bg_sound: FloorSound::Off,
             bg_carpet_levels: PatternShape::default().carpet_levels,
             bg_octaves: PatternShape::default().octaves,
             bg_roughness: PatternShape::default().roughness,
@@ -456,6 +517,7 @@ impl Default for Config {
             solids: BTreeMap::new(),
             rings: BTreeMap::new(),
             weights: Weights::default(),
+            screensaver: None,
         }
     }
 }
@@ -476,9 +538,16 @@ pub struct SlotSpec {
     /// Truncation factor, 0 to 1: fixed, or reached at its truncation
     /// input's full load (or when idle, inverted).
     pub truncation: Trunc,
+    /// It explodes over the top tenth of its size range.
+    pub explode: bool,
 }
 
 impl SlotSpec {
+    /// Which of `slots` explode (for [`crate::scene::Scene::set_bursting`]).
+    pub fn bursting(slots: &[SlotSpec]) -> Vec<bool> {
+        slots.iter().map(|s| s.explode).collect()
+    }
+
     /// The (shape, inputs, curvature, truncation) a [`crate::drive::Drives`] takes.
     pub fn drives(slots: &[SlotSpec]) -> Vec<(SolidKind, [Input; INPUTS], Curve, Trunc)> {
         slots.iter().map(|s| (s.solid, s.inputs.clone(), s.curvature, s.truncation)).collect()
@@ -530,7 +599,8 @@ impl Config {
     }
 
     pub fn from_toml(text: &str) -> Result<Self, String> {
-        let mut c: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mut c: Self = toml::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+        c.screensaver = None;
         c.colors = color::palette_size(c.colors);
         c.color_depth = None;
         Ok(c)
@@ -573,9 +643,14 @@ impl Config {
         self.curvature = finite_or(self.curvature, 0.0).clamp(CURVATURE_RANGE.0, CURVATURE_RANGE.1);
         self.truncation = finite_or(self.truncation, 0.0).clamp(TRUNCATION_RANGE.0, TRUNCATION_RANGE.1);
         self.dyn_lights = self.dyn_lights.min(MAX_DYN_LIGHTS as u32);
+        self.dyn_intensity = finite_or(self.dyn_intensity, 1.0).clamp(INTENSITY_RANGE.0, INTENSITY_RANGE.1);
         let o = self.orbit_params().sanitized();
         (self.orbit_velocity, self.orbit_inclination, self.orbit_eccentricity, self.orbit_variation) =
             (o.velocity, o.inclination, o.eccentricity, o.variation);
+        let b = self.bounce_params().sanitized();
+        (self.bounce_height, self.bounce_period, self.bounce_offset, self.bounce_response) = (b.height, b.period, b.offset, b.response);
+        let z = self.solar_sizes().sanitized();
+        (self.solar_planet_inner, self.solar_planet_outer, self.solar_moon) = (z.planet_inner, z.planet_outer, z.moon);
 
         if self.ramp.chars().count() < 2 {
             self.ramp = d.ramp.clone();
@@ -588,6 +663,8 @@ impl Config {
 
         self.focus_zoom = finite_or(self.focus_zoom, d.focus_zoom).clamp(0.0, 1.0);
         self.focus_tau = finite_or(self.focus_tau, d.focus_tau).clamp(0.05, 60.0);
+        self.camera_fov = finite_or(self.camera_fov, d.camera_fov).clamp(crate::scene::camera::FOV_RANGE.0, crate::scene::camera::FOV_RANGE.1);
+        self.explode_radius = finite_or(self.explode_radius, d.explode_radius).clamp(0.0, 0.5 * crate::scene::sdf::BURST_MAX);
         if self.color.trim().is_empty() {
             self.color = d.color.clone();
         }
@@ -610,6 +687,8 @@ impl Config {
         let s = self.pattern_shape().sanitized();
         (self.bg_ripple, self.bg_drop_life, self.bg_wind, self.bg_chop) = (s.ripple, s.drop_life, s.wind, s.chop);
         (self.bg_julia_iter, self.bg_julia_shape, self.bg_carpet_levels) = (s.julia_iter, s.julia_shape, s.carpet_levels);
+        self.bg_zoom_rate = s.zoom_rate;
+        self.bg_cycle = finite_or(self.bg_cycle, 0.0).clamp(-ground::CYCLE_MAX, ground::CYCLE_MAX);
         (self.bg_octaves, self.bg_roughness, self.bg_sectors) = (s.octaves, s.roughness, s.sectors);
         self.bg_tri_colors = s.tri_colors;
         (self.bg_cell_edge, self.bg_cell_cycle) = (s.cell_edge, s.cell_cycle);
@@ -636,6 +715,22 @@ impl Config {
         let w = &mut self.weights;
         for v in [&mut w.cpu, &mut w.ram, &mut w.disk, &mut w.net, &mut w.gpu, &mut w.nic, &mut w.disk_dev] {
             *v = finite_or(*v, 1.0).max(0.0);
+        }
+    }
+
+    /// The solar layout's body sizes.
+    pub fn solar_sizes(&self) -> SolarSizes {
+        SolarSizes { planet_inner: self.solar_planet_inner, planet_outer: self.solar_planet_outer, moon: self.solar_moon }
+    }
+
+    /// The bounce layout's settings.
+    pub fn bounce_params(&self) -> BounceParams {
+        BounceParams {
+            mode: self.bounce_mode,
+            height: self.bounce_height,
+            period: self.bounce_period,
+            offset: self.bounce_offset,
+            response: self.bounce_response,
         }
     }
 
@@ -672,6 +767,8 @@ impl Config {
             center_slot,
             halo_clearance: self.floor_clearance,
             sun: self.solar_sun,
+            bounce: self.bounce_params(),
+            solar_sizes: self.solar_sizes(),
         }
     }
 
@@ -684,6 +781,9 @@ impl Config {
             chop: self.bg_chop,
             julia_iter: self.bg_julia_iter,
             julia_shape: self.bg_julia_shape,
+            fractal: self.bg_fractal,
+            zoom: self.bg_zoom,
+            zoom_rate: self.bg_zoom_rate,
             carpet_levels: self.bg_carpet_levels,
             octaves: self.bg_octaves,
             roughness: self.bg_roughness,
@@ -714,6 +814,8 @@ impl Config {
             drops: self.bg_drops,
             seed: self.seed.unwrap_or(0),
             shape: self.pattern_shape(),
+            cycle: self.bg_cycle,
+            sound: self.bg_sound,
         }
     }
 
@@ -816,6 +918,7 @@ impl Config {
                 inputs: Binding::of(m.clone()).inputs,
                 curvature: Curve::fixed(self.curvature),
                 truncation: Trunc::fixed(self.truncation),
+                explode: false,
                 metric: m,
             })
             .collect())
@@ -861,7 +964,7 @@ impl Config {
             let curvature = if b.curvature == 0.0 && b.inputs[4].metric.is_none() { Curve::fixed(self.curvature) } else { b.curve() };
             // (likewise an untruncated one with no truncation input)
             let truncation = if b.truncation == 0.0 && b.inputs[5].metric.is_none() { Trunc::fixed(self.truncation) } else { b.trunc() };
-            slots.push(SlotSpec { metric, solid, ring: None, inputs: b.inputs, curvature, truncation });
+            slots.push(SlotSpec { metric, solid, ring: None, inputs: b.inputs, curvature, truncation, explode: b.explode });
         }
         Ok(slots)
     }

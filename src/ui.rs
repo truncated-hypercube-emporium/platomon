@@ -57,8 +57,8 @@ fn cpu_label(r: &Reading) -> String {
 fn sensor(r: &Reading, compact: bool) -> String {
     let Some(v) = r.value else { return "n/a".into() };
     match (r.kind, compact) {
-        (MetricKind::CpuTemp | MetricKind::GpuTemp, false) => format!("{v:.0}\u{b0}C"),
-        (MetricKind::CpuTemp | MetricKind::GpuTemp, true) => format!("{v:.0}C"),
+        (MetricKind::CpuTemp | MetricKind::GpuTemp | MetricKind::DiskTemp, false) => format!("{v:.0}\u{b0}C"),
+        (MetricKind::CpuTemp | MetricKind::GpuTemp | MetricKind::DiskTemp, true) => format!("{v:.0}C"),
         (MetricKind::CpuFreq | MetricKind::GpuFreq, false) => format!("{:.2} GHz", v / 1000.0),
         (MetricKind::CpuFreq | MetricKind::GpuFreq, true) => format!("{:.1}G", v / 1000.0),
         (_, false) => format!("{v:.2} V"),
@@ -71,6 +71,7 @@ fn sensor_label(k: MetricKind, compact: bool) -> &'static str {
     match (k, compact) {
         (MetricKind::CpuTemp, _) => "CPU T",
         (MetricKind::GpuTemp, _) => "GPU T",
+        (MetricKind::DiskTemp, _) => "DSK T",
         (MetricKind::CpuFreq, _) => "CPU",
         (MetricKind::GpuFreq, _) => "GPU",
         (MetricKind::CpuVolt, false) => "CPU Vcore",
@@ -88,6 +89,7 @@ pub fn segment(r: &Reading) -> String {
         _ => format!("{label} n/a"),
     };
     match r.kind {
+        MetricKind::DiskTemp if r.name.is_some() => format!("DSK T {} {}", name(), sensor(r, false)),
         k if k.is_sensor() => format!("{} {}", sensor_label(k, false), sensor(r, false)),
         MetricKind::Cpu => format!("{} {}", cpu_label(r), pct(r.pct)),
         MetricKind::Ram => format!("RAM {}", pct(r.pct)),
@@ -96,6 +98,7 @@ pub fn segment(r: &Reading) -> String {
         MetricKind::Net => pair("NET".into(), "↓", "↑"),
         MetricKind::Nic => pair(format!("NIC {}", name()), "↓", "↑"),
         MetricKind::DiskDev => pair(format!("DEV {}", name()), "r", "w"),
+        k if k.is_sound() => format!("{} {}", sound_label(r), pct(r.pct)),
         _ => String::new(),
     }
 }
@@ -109,6 +112,7 @@ pub fn short_label(r: &Reading) -> String {
     };
     let name = || r.name.as_deref().unwrap_or("auto").chars().take(10).collect::<String>();
     match r.kind {
+        MetricKind::DiskTemp if r.name.is_some() => format!("DSK T {} {}", name(), sensor(r, true)),
         k if k.is_sensor() => format!("{} {}", sensor_label(k, true), sensor(r, true)),
         MetricKind::Cpu => format!("{} {}", cpu_label(r), pct(r.pct)),
         MetricKind::Ram => format!("RAM {}", pct(r.pct)),
@@ -117,7 +121,24 @@ pub fn short_label(r: &Reading) -> String {
         MetricKind::Net => format!("NET {}", total()),
         MetricKind::Nic => format!("NIC {} {}", name(), total()),
         MetricKind::DiskDev => format!("DEV {} {}", name(), total()),
+        k if k.is_sound() => format!("{} {}", sound_label(r), pct(r.pct)),
         _ => String::new(),
+    }
+}
+
+/// A sound metric's label: `SND`, `SND B` (bass), `SND M`, `SND T`,
+/// `SND P` (pitch), then its own channel if it has one (`SND B L`).
+fn sound_label(r: &Reading) -> String {
+    let part = match r.kind {
+        MetricKind::SoundBass => " B",
+        MetricKind::SoundMid => " M",
+        MetricKind::SoundTreble => " T",
+        MetricKind::SoundPitch => " P",
+        _ => "",
+    };
+    match r.name.as_deref() {
+        Some(ch) => format!("SND{part} {ch}"),
+        None => format!("SND{part}"),
     }
 }
 
@@ -199,6 +220,9 @@ mod tests {
         assert_eq!(segment(&v(CpuFreq, Some(4213.0))), "CPU 4.21 GHz");
         assert_eq!(segment(&v(GpuVolt, Some(0.95))), "GPU Vcore 0.95 V");
         assert_eq!(segment(&v(GpuTemp, None)), "GPU T n/a");
+        assert_eq!(segment(&v(DiskTemp, Some(44.0))), "DSK T 44\u{b0}C");
+        let named = Reading { name: Some("C:".into()), ..v(DiskTemp, Some(44.0)) };
+        assert_eq!((segment(&named), short_label(&named)), ("DSK T C: 44\u{b0}C".into(), "DSK T C: 44C".into()));
         assert_eq!(short_label(&v(CpuTemp, Some(64.4))), "CPU T 64C");
         assert_eq!(short_label(&v(GpuFreq, Some(1785.0))), "GPU 1.8G");
         assert_eq!(short_label(&v(CpuVolt, Some(1.214))), "CPU 1.21V");

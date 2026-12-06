@@ -4,7 +4,9 @@
 //! Raw samples arrive at ~4 Hz ([`MetricsState::ingest`]); the renderer calls
 //! [`MetricsState::tick`] every frame so the solids move smoothly in between.
 
+use crate::audio::{BandPart, Envelope, Heard, Pitch, SoundChannel, part_level};
 use crate::collector::{IoSample, RawMetrics};
+pub use platomon_proto::metrics::self_cpu_system_basis;
 use crate::config::{Config, Weights};
 use crate::scene::sdf::SolidKind;
 
@@ -37,6 +39,16 @@ pub enum MetricKind {
     /// Core voltages, V.
     CpuVolt,
     GpuVolt,
+    /// One disk's temperature.
+    DiskTemp,
+    /// The sound's loudness (instance: a channel, see [`SoundChannel`]).
+    Sound,
+    /// How loud its bass, mid and treble are.
+    SoundBass,
+    SoundMid,
+    SoundTreble,
+    /// Where it sits on the spectrum, 0 bass ..= 1 treble.
+    SoundPitch,
 }
 
 /// Temperatures map this range, °C, onto 0..=1.
@@ -46,7 +58,7 @@ pub const TEMP_RANGE: (f32, f32) = (30.0, 95.0);
 pub const VOLT_SPAN: f32 = 0.25;
 
 impl MetricKind {
-    pub const ALL: [MetricKind; 13] = [
+    pub const ALL: [MetricKind; 19] = [
         MetricKind::Cpu,
         MetricKind::Ram,
         MetricKind::Disk,
@@ -60,6 +72,12 @@ impl MetricKind {
         MetricKind::GpuFreq,
         MetricKind::CpuVolt,
         MetricKind::GpuVolt,
+        MetricKind::DiskTemp,
+        MetricKind::Sound,
+        MetricKind::SoundBass,
+        MetricKind::SoundMid,
+        MetricKind::SoundTreble,
+        MetricKind::SoundPitch,
     ];
 
     pub fn id(self) -> &'static str {
@@ -77,7 +95,24 @@ impl MetricKind {
             MetricKind::GpuFreq => "gpu-freq",
             MetricKind::CpuVolt => "cpu-volt",
             MetricKind::GpuVolt => "gpu-volt",
+            MetricKind::DiskTemp => "disk-temp",
+            MetricKind::Sound => "sound",
+            MetricKind::SoundBass => "sound-bass",
+            MetricKind::SoundMid => "sound-mid",
+            MetricKind::SoundTreble => "sound-treble",
+            MetricKind::SoundPitch => "sound-pitch",
         }
+    }
+
+    /// Heard, not measured: read from the sound meter at the frame rate.
+    pub fn is_sound(self) -> bool {
+        matches!(self, Self::Sound | Self::SoundBass | Self::SoundMid | Self::SoundTreble | Self::SoundPitch)
+    }
+
+    /// The kind the Inputs dialog switches it with: every sound metric is
+    /// switched as [`MetricKind::Sound`].
+    pub fn family(self) -> Self {
+        if self.is_sound() { Self::Sound } else { self }
     }
 
     pub fn from_id(s: &str) -> Option<Self> {
@@ -85,14 +120,15 @@ impl MetricKind {
         Self::ALL.into_iter().find(|k| k.id() == s)
     }
 
-    /// Takes an optional `:INSTANCE` suffix (for `cpu`, a core's number).
+    /// Takes an optional `:INSTANCE` suffix (for `cpu`, a core's number;
+    /// for the sound, a channel).
     pub fn has_instance(self) -> bool {
-        matches!(self, MetricKind::Nic | MetricKind::DiskDev | MetricKind::Cpu)
+        matches!(self, MetricKind::Nic | MetricKind::DiskDev | MetricKind::DiskTemp | MetricKind::Cpu) || self.is_sound()
     }
 
     /// A temperature, clock or voltage (read from the sensors).
     pub fn is_sensor(self) -> bool {
-        matches!(self, Self::CpuTemp | Self::GpuTemp | Self::CpuFreq | Self::GpuFreq | Self::CpuVolt | Self::GpuVolt)
+        matches!(self, Self::CpuTemp | Self::GpuTemp | Self::CpuFreq | Self::GpuFreq | Self::CpuVolt | Self::GpuVolt | Self::DiskTemp)
     }
 
     /// Of the GPU (its weight is the GPU's).
@@ -115,6 +151,12 @@ impl MetricKind {
             MetricKind::GpuFreq => SolidKind::Icosidodecahedron,
             MetricKind::CpuVolt => SolidKind::TruncatedOctahedron,
             MetricKind::GpuVolt => SolidKind::RhombicTriacontahedron,
+            MetricKind::DiskTemp => SolidKind::Rhombicuboctahedron,
+            MetricKind::Sound => SolidKind::TruncatedIcosahedron,
+            MetricKind::SoundBass => SolidKind::Cube,
+            MetricKind::SoundMid => SolidKind::Octahedron,
+            MetricKind::SoundTreble => SolidKind::Icosahedron,
+            MetricKind::SoundPitch => SolidKind::Dodecahedron,
         }
     }
 
@@ -128,12 +170,18 @@ impl MetricKind {
             MetricKind::GpuFreq => ("GPU core clock / its maximum", "clock"),
             MetricKind::CpuVolt => ("CPU core voltage, across the range seen", "voltage"),
             MetricKind::GpuVolt => ("GPU core voltage, across the range seen", "voltage"),
+            MetricKind::DiskTemp => ("one disk's temperature (default: hottest), 30 to 95 °C", "temperature"),
             MetricKind::Ram => ("used / total", "rate of change of used memory"),
             MetricKind::Disk => ("all disks, read+write", "Y = read, X = write"),
             MetricKind::Net => ("all adapters, rx+tx", "Y = rx, X = tx"),
             MetricKind::Gpu => ("utilisation (busiest GPU)", "memory-controller util, else utilisation"),
             MetricKind::Nic => ("one adapter, rx+tx (default: busiest)", "Y = rx, X = tx"),
             MetricKind::DiskDev => ("one disk, read+write (default: busiest)", "Y = read, X = write"),
+            MetricKind::Sound => ("the sound's loudness (screensaver; sound:left one channel)", "loudness"),
+            MetricKind::SoundBass => ("the sound's bass, up to 250 Hz", "bass"),
+            MetricKind::SoundMid => ("the sound's mid range, 250 Hz to 4 kHz", "mid range"),
+            MetricKind::SoundTreble => ("the sound's treble, from 4 kHz", "treble"),
+            MetricKind::SoundPitch => ("where the sound sits on the spectrum: bass 0, treble 1", "pitch"),
         }
     }
 }
@@ -142,7 +190,7 @@ impl MetricKind {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MetricSpec {
     pub kind: MetricKind,
-    /// `None` = automatic (busiest).
+    /// `None` = automatic (busiest; of disk temperatures, the hottest).
     pub instance: Option<String>,
 }
 
@@ -167,9 +215,25 @@ impl MetricSpec {
             Some(i) if kind == MetricKind::Cpu && i.parse::<usize>().is_err() => {
                 return Err(format!("cpu:{i}: a core is picked by its number (cpu:0, cpu:1, ...)"));
             }
+            // a channel, by its id (as written back)
+            Some(i) if kind.is_sound() => match SoundChannel::parse(i) {
+                Some(c) => Some(c.id().to_string()),
+                None => {
+                    return Err(format!(
+                        "{}:{i}: a channel is mix, left, right, centre, lfe, rear-left, rear-right, side-left, side-right or 1 to 8",
+                        kind.id()
+                    ));
+                }
+            },
             Some(i) => Some(i.to_string()),
         };
         Ok(Self { kind, instance })
+    }
+
+    /// A sound metric's own channel (`None`: the one the Inputs dialog
+    /// sets, or not a sound metric).
+    pub fn channel(&self) -> Option<SoundChannel> {
+        self.kind.is_sound().then(|| self.instance.as_deref().and_then(SoundChannel::parse)).flatten()
     }
 
     /// Canonical key used by `--solid`, `--ring` and the config tables.
@@ -243,15 +307,6 @@ pub fn normalize_rate(x: f64, peak: f64, unit: f64) -> f32 {
     let unit = unit.max(1e-9);
     let denom = (peak.max(unit) / unit).ln_1p();
     ((x / unit).ln_1p() / denom).clamp(0.0, 1.0) as f32
-}
-
-/// sysinfo reports a process's CPU as % of one core; convert to the
-/// system-wide 0..=100 basis used by global CPU usage.
-pub fn self_cpu_system_basis(process_pct: f32, ncpus: usize) -> f32 {
-    if !process_pct.is_finite() {
-        return 0.0;
-    }
-    (process_pct / ncpus.max(1) as f32).clamp(0.0, 100.0)
 }
 
 /// Feedback-loop guard: system CPU minus our own share, clamped to 0..=100.
@@ -376,7 +431,28 @@ struct Slot {
     /// A clock's or voltage's (lowest, highest) seen.
     seen: Option<(f32, f32)>,
     reading: Reading,
+    /// A sound metric's auto-gained level and pitch.
+    ear: Option<Ear>,
 }
+
+/// How a sound metric follows what is heard.
+#[derive(Debug, Clone)]
+struct Ear {
+    level: Envelope,
+    pitch: Pitch,
+}
+
+impl Ear {
+    fn new(kind: MetricKind) -> Self {
+        // single parts of the spectrum are far quieter than the whole
+        let floor = if kind == MetricKind::Sound { Envelope::REF_FLOOR } else { crate::audio::BAND_REF_FLOOR };
+        Self { level: Envelope::with_floor(floor), pitch: Pitch::default() }
+    }
+}
+
+/// How quickly sound metrics follow the sound by default: the smoothing's
+/// time constant, seconds.
+pub const SOUND_RESPONSE_DEFAULT: f32 = 0.1;
 
 pub struct MetricsState {
     slots: Vec<Slot>,
@@ -386,23 +462,79 @@ pub struct MetricsState {
 
 impl MetricsState {
     pub fn new(cfg: &Config, specs: &[MetricSpec]) -> Self {
-        let e = Ema::new(cfg.smoothing_tau);
-        let smooth = Smoothed { level: e, spin_y: e, spin_x: e, activity: e };
+        let smoothed = |tau| {
+            let e = Ema::new(tau);
+            Smoothed { level: e, spin_y: e, spin_x: e, activity: e }
+        };
         let peak = RollingPeak::new(cfg.rate_floor_bytes, cfg.peak_decay_per_sec);
         let slots = specs
             .iter()
             .map(|s| Slot {
                 spec: s.clone(),
                 target: Channel::default(),
-                smooth,
+                smooth: smoothed(if s.kind.is_sound() { SOUND_RESPONSE_DEFAULT } else { cfg.smoothing_tau }),
                 peak,
                 last_mem: None,
                 chosen: None,
                 seen: None,
                 reading: Reading::empty(s.kind),
+                ear: s.kind.is_sound().then(|| Ear::new(s.kind)),
             })
             .collect();
         Self { slots, unit: cfg.rate_floor_bytes, last_seq: 0 }
+    }
+
+    /// How quickly the sound metrics follow the sound: their smoothing's
+    /// time constant, seconds.
+    pub fn set_sound_response(&mut self, tau: f32) {
+        let tau = if tau.is_finite() { tau.max(1e-4) } else { SOUND_RESPONSE_DEFAULT };
+        for s in self.slots.iter_mut().filter(|s| s.spec.kind.is_sound()) {
+            for e in [&mut s.smooth.level, &mut s.smooth.spin_y, &mut s.smooth.spin_x, &mut s.smooth.activity] {
+                e.tau = tau;
+            }
+        }
+    }
+
+    /// The channels the sound metrics listen to (`None`: the Inputs
+    /// dialog's), each once; empty when none is read.
+    pub fn hears(&self) -> Vec<Option<SoundChannel>> {
+        let mut v = Vec::new();
+        for s in self.slots.iter().filter(|s| s.spec.kind.is_sound()) {
+            let c = s.spec.channel();
+            if !v.contains(&c) {
+                v.push(c);
+            }
+        }
+        v
+    }
+
+    /// Feed the sound metrics what each channel sounded like since the last
+    /// call (`heard`: `None` where nothing is listened to); `dt` seconds
+    /// have passed.
+    pub fn hear(&mut self, mut heard: impl FnMut(Option<SoundChannel>) -> Option<Heard>, dt: f32) {
+        for slot in self.slots.iter_mut() {
+            let Some(ear) = slot.ear.as_mut() else { continue };
+            let kind = slot.spec.kind;
+            let channel = slot.spec.channel();
+            let mut r = Reading::empty(kind);
+            r.name = channel.map(|c| c.short().to_string());
+            slot.target = match heard(channel) {
+                Some(h) => {
+                    let pitch = ear.pitch.update(&h.bands, dt);
+                    let level = match kind {
+                        MetricKind::SoundPitch => pitch,
+                        MetricKind::SoundBass => ear.level.update(part_level(&h.bands, BandPart::Bass), dt),
+                        MetricKind::SoundMid => ear.level.update(part_level(&h.bands, BandPart::Mid), dt),
+                        MetricKind::SoundTreble => ear.level.update(part_level(&h.bands, BandPart::Treble), dt),
+                        _ => ear.level.update(h.peak, dt),
+                    };
+                    r.pct = Some(level * 100.0);
+                    steady(level)
+                }
+                None => Channel::default(),
+            };
+            slot.reading = r;
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -435,6 +567,7 @@ impl MetricsState {
             s.chosen = o.chosen;
             s.seen = o.seen;
             s.reading = o.reading;
+            s.ear = o.ear;
         }
     }
 
@@ -449,6 +582,10 @@ impl MetricsState {
 
         for slot in &mut self.slots {
             let kind = slot.spec.kind;
+            if kind.is_sound() {
+                // (heard, not sampled: MetricsState::hear)
+                continue;
+            }
             let mut r = Reading::empty(kind);
             let rate_pair = |peak: &mut RollingPeak, a: f64, b: f64| {
                 let (a, b) = (a.max(0.0), b.max(0.0));
@@ -483,6 +620,15 @@ impl MetricsState {
                     let t = if kind == MetricKind::CpuTemp { sensors.cpu_temp } else { sensors.gpu_temp };
                     r.value = t;
                     t.map_or(Channel::default(), |t| steady(temp_level(t)))
+                }
+                MetricKind::DiskTemp => {
+                    r.name = slot.spec.instance.clone();
+                    r.value = match slot.spec.instance.as_deref() {
+                        // (several volumes may answer to the name: the hottest)
+                        Some(w) => raw.disks.iter().filter(|d| d.matches(w)).filter_map(|d| d.temp).reduce(f32::max),
+                        None => raw.disks.iter().filter_map(|d| d.temp).reduce(f32::max),
+                    };
+                    r.value.map_or(Channel::default(), |t| steady(temp_level(t)))
                 }
                 MetricKind::CpuFreq | MetricKind::GpuFreq => {
                     let (c, max) = if kind == MetricKind::CpuFreq {
@@ -561,6 +707,12 @@ impl MetricsState {
                     }
                     None => Channel::default(),
                 },
+                // skipped above
+                MetricKind::Sound
+                | MetricKind::SoundBass
+                | MetricKind::SoundMid
+                | MetricKind::SoundTreble
+                | MetricKind::SoundPitch => Channel::default(),
             };
             slot.reading = r;
         }
@@ -704,7 +856,7 @@ mod tests {
 
     #[test]
     fn sensors_and_cores_normalise() {
-        use crate::collector::sensors::SensorSample;
+        use crate::collector::SensorSample;
         assert_eq!(temp_level(30.0), 0.0);
         assert_eq!(temp_level(95.0), 1.0);
         assert!(approx(temp_level(62.5), 0.5));
@@ -746,8 +898,27 @@ mod tests {
         assert_eq!((rd[2].value, rd[3].value, rd[4].value, rd[5].value), (Some(62.5), Some(1000.0), Some(1.2), None));
     }
 
+    #[test]
+    fn disk_temperatures() {
+        let cfg = Config::default();
+        let mut m = MetricsState::new(&cfg, &specs(&["disk-temp", "disk-temp:C:", "disk-temp:Data", "disk-temp:gone", "disk_temp:E:\\"]));
+        let disk = |name: &str, alt: &str, temp| IoSample { alt: Some(alt.into()), temp, ..io(name, 0.0, 0.0) };
+        let disks = vec![disk("System", r"C:\", Some(44.0)), disk("Data", r"D:\", Some(25.0)), disk("Data", r"F:\", Some(62.5)), disk("Stick", r"E:\", None)];
+        m.ingest(&RawMetrics { disks, ..raw(1) });
+        let rd = m.readings();
+        assert_eq!(rd.iter().map(|r| r.value).collect::<Vec<_>>(), [Some(62.5), Some(44.0), Some(62.5), None, None]);
+        assert_eq!((rd[0].name.as_deref(), rd[1].name.as_deref()), (None, Some("C:")));
+        for _ in 0..200 {
+            m.tick(0.05);
+        }
+        assert!(approx(m.channel(0).level, 0.5));
+        assert!(!m.channel(3).available && !m.channel(4).available, "no such disk, and one that gives none");
+        m.ingest(&raw(2));
+        assert!(!m.channel(0).available, "no disks");
+    }
+
     fn io(name: &str, a: f64, b: f64) -> IoSample {
-        IoSample { name: name.into(), alt: None, a_bps: a, b_bps: b }
+        IoSample { name: name.into(), a_bps: a, b_bps: b, ..Default::default() }
     }
 
     #[test]
@@ -819,5 +990,78 @@ mod tests {
         r.seq = 2;
         m.ingest(&r);
         assert_eq!(m.readings()[0].pct, Some(80.0));
+    }
+
+    #[test]
+    fn sound_channels_parse() {
+        let p = |s: &str| MetricSpec::parse(s);
+        assert_eq!(p("sound").unwrap().channel(), None);
+        assert_eq!(p("sound:auto").unwrap().channel(), None);
+        assert_eq!(p("sound-bass:Left").unwrap().key(), "sound-bass:left");
+        assert_eq!(p("sound-treble:2").unwrap().channel(), Some(SoundChannel::Ch(1)));
+        assert_eq!(p("sound-pitch:mix").unwrap().channel(), Some(SoundChannel::Mix));
+        assert!(p("sound-mid:loud").is_err());
+        assert!(p("sound:9").is_err());
+        // others' instances are not channels
+        assert_eq!(p("nic:left").unwrap().channel(), None);
+    }
+
+    #[test]
+    fn sound_metrics_hear_their_channels() {
+        let cfg = Config::default();
+        let mut m = MetricsState::new(&cfg, &specs(&["cpu", "sound", "sound-bass:left", "sound-treble:right", "sound-pitch"]));
+        assert_eq!(m.hears(), vec![None, Some(SoundChannel::Ch(0)), Some(SoundChannel::Ch(1))]);
+        // the left is all bass, the right all treble, the mix both
+        let mut lows = [0.0f32; crate::audio::BANDS];
+        let mut highs = lows;
+        for b in 0..crate::audio::BANDS {
+            if BandPart::of(b) == BandPart::Bass {
+                lows[b] = 0.5;
+            } else if BandPart::of(b) == BandPart::Treble {
+                highs[b] = 0.5;
+            }
+        }
+        let both: [f32; crate::audio::BANDS] = std::array::from_fn(|b| lows[b].max(highs[b]));
+        m.set_sound_response(0.05);
+        for _ in 0..100 {
+            m.hear(
+                |c| match c {
+                    None => Some(Heard { peak: 0.5, bands: both }),
+                    Some(SoundChannel::Ch(0)) => Some(Heard { peak: 0.5, bands: lows }),
+                    Some(SoundChannel::Ch(1)) => Some(Heard { peak: 0.5, bands: highs }),
+                    _ => None,
+                },
+                0.05,
+            );
+            m.tick(0.05);
+        }
+        // a steady sound reaches the top of its auto-gain
+        for i in 1..=3 {
+            assert!(m.channel(i).available && m.channel(i).level > 0.8, "{i}: {:?}", m.channel(i));
+        }
+        let r = m.readings();
+        assert_eq!(r[2].name.as_deref(), Some("L"));
+        assert!(r[1].pct.is_some_and(|p| p > 80.0));
+        // not sampled: the cpu reads nothing, the sound keeps its level
+        m.ingest(&raw(1));
+        assert_eq!(m.readings()[0].pct, Some(40.0));
+        assert!(m.readings()[1].pct.is_some());
+        // the left's treble is silent; the right's pitch would sit high
+        let mut s = MetricsState::new(&cfg, &specs(&["sound-treble:left", "sound-pitch:right", "sound"]));
+        for _ in 0..100 {
+            s.hear(
+                |c| match c {
+                    Some(SoundChannel::Ch(0)) => Some(Heard { peak: 0.5, bands: lows }),
+                    Some(SoundChannel::Ch(1)) => Some(Heard { peak: 0.5, bands: highs }),
+                    _ => None,
+                },
+                0.05,
+            );
+            s.tick(0.05);
+        }
+        assert!(s.channel(0).level < 0.05, "{:?}", s.channel(0));
+        assert!(s.channel(1).level > 0.6, "{:?}", s.channel(1));
+        // nothing heard on the mix: n/a
+        assert!(!s.channel(2).available);
     }
 }
